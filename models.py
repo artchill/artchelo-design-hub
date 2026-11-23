@@ -36,6 +36,8 @@ class User(UserMixin, db.Model):
     employee_type = db.Column(db.String(20), nullable=True)
     employment_status = db.Column(db.String(20), default='active')
     daily_hours = db.Column(db.Float, default=8.0)  # 8 full-time, 4 part-time; derives the hourly rate
+    expected_time_in = db.Column(db.Time, nullable=True)   # scheduled shift; both NULL = flexible
+    expected_time_out = db.Column(db.Time, nullable=True)
     resignation_date = db.Column(db.Date, nullable=True)
 
     attendances = db.relationship(
@@ -64,6 +66,18 @@ class User(UserMixin, db.Model):
     def is_leave_eligible(self):
         """Only full-time employees are eligible for VL/SL leaves."""
         return self.employee_type == 'full-time'
+
+    @property
+    def schedule_display(self):
+        """Formatted shift like '9am-6pm' / '2:30pm-6pm', or 'Flexible' if not set."""
+        if not self.expected_time_in or not self.expected_time_out:
+            return 'Flexible'
+
+        def fmt(t):
+            period = 'am' if t.hour < 12 else 'pm'
+            h = t.hour % 12 or 12
+            return f'{h}{period}' if t.minute == 0 else f'{h}:{t.minute:02d}{period}'
+        return f'{fmt(self.expected_time_in)}-{fmt(self.expected_time_out)}'
 
     @property
     def hourly_rate(self):
@@ -640,3 +654,63 @@ class PayrollEntry(db.Model):
                                       self.cash_advance + self.other_deduction, 2)
 
         self.net_pay = round(self.gross_pay - self.total_deductions, 2)
+
+
+class OTRequest(db.Model):
+    """Overtime request (mirrors LeaveRequest). Approved requests are what payroll pays as OT;
+    their hours are also mirrored onto that day's Attendance.ot_hours_* when a record exists."""
+    __tablename__ = 'ot_request'
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+
+    ot_date = db.Column(db.Date, nullable=False)
+    ot_type = db.Column(db.String(20), nullable=False)  # regular / rest_day
+    hours_requested = db.Column(db.Float, nullable=False)
+    reason = db.Column(db.Text, nullable=False)
+
+    status = db.Column(db.String(20), nullable=False, default='pending')  # pending/approved/rejected/cancelled/voided
+
+    reviewed_by_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=True)  # approver/rejecter/voider
+    reviewed_at = db.Column(db.DateTime, nullable=True)
+    admin_note = db.Column(db.Text, nullable=True)
+
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.now)
+
+    user = db.relationship('User', foreign_keys=[user_id])
+    reviewed_by = db.relationship('User', foreign_keys=[reviewed_by_id])
+
+    TYPES = ('regular', 'rest_day')
+    MAX_HOURS_PER_DAY = 8
+    MAX_DAYS_BACK = 30
+
+    @property
+    def is_pending(self):
+        return self.status == 'pending'
+
+    @property
+    def status_badge_class(self):
+        return {
+            'pending': 'bg-amber-100 text-amber-700',
+            'approved': 'bg-green-100 text-green-700',
+            'rejected': 'bg-red-100 text-red-700',
+            'cancelled': 'bg-slate-100 text-slate-600',
+            'voided': 'bg-orange-100 text-orange-700',
+        }.get(self.status, 'bg-slate-100 text-slate-700')
+
+    @property
+    def ot_type_label(self):
+        return {
+            'regular': 'Regular Weekday (1.25x)',
+            'rest_day': 'Rest Day / Holiday (1.69x)',
+        }.get(self.ot_type, self.ot_type)
+
+    @property
+    def ot_type_short(self):
+        return {'regular': 'Regular', 'rest_day': 'Rest Day'}.get(self.ot_type, self.ot_type)
+
+    @property
+    def ot_type_badge_class(self):
+        return {
+            'regular': 'bg-blue-100 text-blue-700',
+            'rest_day': 'bg-purple-100 text-purple-700',
+        }.get(self.ot_type, 'bg-slate-100 text-slate-700')

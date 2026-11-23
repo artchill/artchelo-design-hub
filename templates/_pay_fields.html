@@ -1,0 +1,137 @@
+{#
+  Working Hours per Day + Monthly Salary + live payroll-rate preview, shared by the
+  create and edit employee forms. Expects: hours_value, salary_value, salary_required (bool),
+  time_in_value, time_out_value ('HH:MM' or '').
+  The employee_type <select> above it must have id="employee_type" for the auto-fill.
+#}
+<div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+    <div class="space-y-3">
+    <div>
+        <label for="daily_hours" class="block text-sm font-medium text-slate-700 mb-1">
+            Working Hours per Day <span class="text-red-600">*</span>
+        </label>
+        <input type="number" id="daily_hours" name="daily_hours" step="0.5" min="0.5" max="24" required
+               value="{{ hours_value }}"
+               class="w-full border border-slate-300 rounded px-3 py-2 focus:ring-2 focus:ring-blue-500 focus:outline-none">
+        <p class="text-xs text-slate-500 mt-1">
+            e.g., 8 for full-time, 4 for part-time. Used for payroll hourly rate calculation.
+        </p>
+    </div>
+    <div>
+        <label class="block text-sm font-medium text-slate-700 mb-1">
+            <i class="fa-solid fa-clock text-slate-400"></i> Work Schedule <span class="text-xs font-normal text-slate-400">(Optional)</span>
+        </label>
+        <div class="grid grid-cols-2 gap-3">
+            <div>
+                <label for="expected_time_in" class="block text-xs text-slate-600 mb-1">Expected Time In</label>
+                <input type="time" id="expected_time_in" name="expected_time_in" value="{{ time_in_value }}"
+                       class="w-full border border-slate-300 rounded px-3 py-2 focus:ring-2 focus:ring-blue-500 focus:outline-none">
+            </div>
+            <div>
+                <label for="expected_time_out" class="block text-xs text-slate-600 mb-1">Expected Time Out</label>
+                <input type="time" id="expected_time_out" name="expected_time_out" value="{{ time_out_value }}"
+                       class="w-full border border-slate-300 rounded px-3 py-2 focus:ring-2 focus:ring-blue-500 focus:outline-none">
+            </div>
+        </div>
+        <p class="text-xs text-slate-500 mt-1">
+            Employee's regular shift. Leave both blank for a flexible schedule.
+            Setting both fills in Working Hours per Day (1 hr lunch deducted if the shift is over 6 hours) — you can still change it.
+        </p>
+    </div>
+    </div>
+    <div>
+        <label for="monthly_salary" class="block text-sm font-medium text-slate-700 mb-1">
+            Monthly Salary (₱){% if salary_required %} <span class="text-red-600">*</span>{% endif %}
+        </label>
+        <input type="number" id="monthly_salary" name="monthly_salary" step="0.01" min="0" required
+               value="{{ salary_value }}" placeholder="e.g. 25000"
+               class="w-full border border-slate-300 rounded px-3 py-2 focus:ring-2 focus:ring-blue-500 focus:outline-none">
+        <p class="text-xs text-slate-500 mt-1">Actual monthly pay. A part-timer earning ₱17,500 → enter 17500.</p>
+    </div>
+</div>
+
+<div class="bg-blue-50 border border-blue-200 rounded-lg p-3">
+    <div class="text-xs uppercase text-blue-700 font-semibold mb-2">
+        <i class="fa-solid fa-calculator"></i> Payroll Rate Preview
+    </div>
+    <div class="grid grid-cols-3 gap-3 text-sm">
+        <div>
+            <div class="text-xs text-slate-500">Semi-Monthly Base</div>
+            <div class="font-semibold text-slate-800" id="semi_monthly_preview">₱0.00</div>
+        </div>
+        <div>
+            <div class="text-xs text-slate-500">Daily Rate</div>
+            <div class="font-semibold text-slate-800" id="daily_rate_preview">₱0.00</div>
+        </div>
+        <div>
+            <div class="text-xs text-slate-500">Hourly Rate</div>
+            <div class="font-semibold text-slate-800" id="hourly_rate_preview">₱0.00</div>
+        </div>
+    </div>
+    <p class="text-xs text-blue-600 mt-2">
+        Base = salary ÷ 2 · Daily = salary ÷ 22 · Hourly = daily ÷ hours/day
+    </p>
+</div>
+
+<script>
+(function () {
+    const salaryEl = document.getElementById('monthly_salary');
+    const hoursEl = document.getElementById('daily_hours');
+    const typeEl = document.getElementById('employee_type');
+    if (!salaryEl || !hoursEl) return;
+
+    const fmt = (n) => '₱' + n.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const round2 = (n) => Math.round(n * 100) / 100;
+    const setText = (id, text) => { const el = document.getElementById(id); if (el) el.textContent = text; };
+
+    // Same rounding as payroll generation: daily = round(salary / 22), hourly = round(daily / hours)
+    function updatePayrollPreview() {
+        const salary = parseFloat(salaryEl.value) || 0;
+        const hours = parseFloat(hoursEl.value);
+        const daily = round2(salary / 22);
+        setText('semi_monthly_preview', fmt(round2(salary / 2)));
+        setText('daily_rate_preview', fmt(daily));
+        setText('hourly_rate_preview', hours > 0 ? fmt(round2(daily / hours)) : '—');
+    }
+
+    // Suggest hours from the employee type. Only replaces an empty value or an untouched
+    // standard default (8 / 4) — a custom value or anything typed by hand is kept.
+    const SUGGESTED = { 'full-time': 8, 'part-time': 4, 'outsourced': 8 };
+    let touched = false;
+    function autoFillDailyHours() {
+        if (!typeEl) return;
+        const suggested = SUGGESTED[typeEl.value];
+        if (!suggested) return;
+        const current = parseFloat(hoursEl.value);
+        const isStandard = current === 8 || current === 4;
+        if (!current || (!touched && isStandard)) {
+            hoursEl.value = suggested;
+            updatePayrollPreview();
+        }
+    }
+
+    // Fill daily hours from the shift: (out - in), minus 1 h lunch when over 6 h.
+    // Overnight / out <= in is skipped — the admin enters hours manually.
+    const inEl = document.getElementById('expected_time_in');
+    const outEl = document.getElementById('expected_time_out');
+    function autoFillHoursFromSchedule() {
+        if (!inEl || !outEl || !inEl.value || !outEl.value) return;
+        const [inH, inM] = inEl.value.split(':').map(Number);
+        const [outH, outM] = outEl.value.split(':').map(Number);
+        const minutes = (outH * 60 + outM) - (inH * 60 + inM);
+        if (minutes <= 0) return;
+        let hours = minutes / 60;
+        if (hours > 6) hours -= 1;
+        hoursEl.value = String(Math.round(hours * 100) / 100);   // "8", "7.5"
+        touched = true;   // derived from the schedule: a later type change won't overwrite it
+        updatePayrollPreview();
+    }
+
+    salaryEl.addEventListener('input', updatePayrollPreview);
+    hoursEl.addEventListener('input', () => { touched = true; updatePayrollPreview(); });
+    if (typeEl) typeEl.addEventListener('change', autoFillDailyHours);
+    if (inEl) inEl.addEventListener('change', autoFillHoursFromSchedule);
+    if (outEl) outEl.addEventListener('change', autoFillHoursFromSchedule);
+    updatePayrollPreview();
+})();
+</script>

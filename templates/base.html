@@ -100,6 +100,20 @@
                         <i class="fa-solid fa-ticket-simple"></i>
                         <span>My Tickets</span>
                     </a>
+                    <a href="{{ url_for('pending_ot_requests') }}" class="sidebar-link-child">
+                        <i class="fa-solid fa-business-time"></i>
+                        <span>OT Requests</span>
+                        {% if pending_ot_count > 0 %}
+                            <span class="ml-auto bg-red-500 text-white text-xs rounded-full px-2 py-0.5 font-semibold">{{ pending_ot_count }}</span>
+                        {% endif %}
+                    </a>
+                    <a href="{{ url_for('my_ot_requests') }}" class="sidebar-link-child">
+                        <i class="fa-solid fa-clock-rotate-left"></i>
+                        <span>My OT</span>
+                        {% if employee_unseen_ot > 0 %}
+                            <span class="ml-auto bg-blue-500 text-white text-xs rounded-full px-2 py-0.5 font-semibold">{{ employee_unseen_ot }}</span>
+                        {% endif %}
+                    </a>
                 </div>
 
                 {# Leaves group #}
@@ -184,6 +198,13 @@
                     <span>My Tickets</span>
                     {% if employee_unseen_tickets > 0 %}
                         <span class="ml-auto bg-blue-500 text-white text-xs rounded-full px-2 py-0.5 font-semibold">{{ employee_unseen_tickets }}</span>
+                    {% endif %}
+                </a>
+                <a href="{{ url_for('my_ot_requests') }}" class="sidebar-link">
+                    <i class="fa-solid fa-clock-rotate-left w-5 text-center"></i>
+                    <span>My OT</span>
+                    {% if employee_unseen_ot > 0 %}
+                        <span class="ml-auto bg-blue-500 text-white text-xs rounded-full px-2 py-0.5 font-semibold">{{ employee_unseen_ot }}</span>
                     {% endif %}
                 </a>
             {% endif %}

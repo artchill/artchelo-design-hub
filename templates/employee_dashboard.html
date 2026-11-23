@@ -50,7 +50,14 @@
 
 <!-- Time In / Out Card -->
 <div class="bg-white rounded-lg shadow p-6 mb-6">
-    <h2 class="text-lg font-semibold mb-4">Attendance Control</h2>
+    <div class="flex flex-wrap items-baseline justify-between gap-2 mb-4">
+        <h2 class="text-lg font-semibold">Attendance Control</h2>
+        <p class="text-sm text-slate-500">
+            <i class="fa-solid fa-clock text-slate-400"></i> My Schedule:
+            <span class="font-semibold text-slate-700">{{ current_user.schedule_display }}</span>
+            {% if current_user.daily_hours %}· {{ '%g'|format(current_user.daily_hours) }} hours per day{% endif %}
+        </p>
+    </div>
 
     {% if open_session %}
         <div class="mb-4 p-3 bg-blue-50 border border-blue-200 rounded text-sm">

@@ -110,8 +110,8 @@
                 <th class="px-3 py-2 bg-blue-700" title="Monthly salary ÷ 2 (semi-monthly)">Base</th>
                 <th class="px-2 py-2" title="Late minutes × (hourly rate ÷ 60)">Late (min)</th>
                 <th class="px-2 py-2" title="Undertime hours × hourly rate">UT (hrs)</th>
-                <th class="px-2 py-2" title="OT hours, regular day (1.25×)">OT Reg</th>
-                <th class="px-2 py-2" title="OT hours, rest day/holiday (1.69×)">OT Rest</th>
+                <th class="px-2 py-2" title="OT hours, regular day (1.25×) — from approved OT requests">OT Reg</th>
+                <th class="px-2 py-2" title="OT hours, rest day/holiday (1.69×) — from approved OT requests">OT Rest</th>
                 <th class="px-2 py-2" title="Allowance">Allow.</th>
                 <th class="px-3 py-2 bg-blue-700" title="Base + OT + allowance − absent/late/undertime">Gross</th>
                 <th class="px-2 py-2">SSS</th>
@@ -198,7 +198,7 @@
 <p class="text-xs text-slate-500 mt-3">
     <i class="fa-solid fa-circle-info"></i>
     <strong>Fixed-salary model:</strong> Base pay = monthly salary ÷ 2 (semi-monthly).
-    Enter late minutes, undertime hours, and OT manually. Absent days are auto-calculated from attendance
+    Enter late minutes and undertime hours manually. OT is pre-filled from approved OT requests (override here if needed). Absent days are auto-calculated from attendance
     (weekdays with no attendance or approved leave) — correct them here for holidays.
     Days column shows: <span class="text-green-700">worked</span> / <span class="text-blue-700">leave</span> / <span class="text-red-600">absent</span>.
     SSS loan, Pag-IBIG loan and other earnings/deductions are carried through and included in the Excel export.

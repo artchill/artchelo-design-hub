@@ -85,10 +85,17 @@
                                 {{ e.initials }}
                             </div>
                             {% endif %}
-                            <span class="font-medium">{{ e.full_name }}</span>
-                            {% if e.is_super_admin %}
-                            <span class="text-[10px] bg-purple-600 text-white px-1.5 py-0.5 rounded" title="Super-admin">★</span>
-                            {% endif %}
+                            <div class="min-w-0">
+                                <div class="flex items-center gap-2">
+                                    <span class="font-medium">{{ e.full_name }}</span>
+                                    {% if e.is_super_admin %}
+                                    <span class="text-[10px] bg-purple-600 text-white px-1.5 py-0.5 rounded" title="Super-admin">★</span>
+                                    {% endif %}
+                                </div>
+                                <div class="text-xs text-slate-500 whitespace-nowrap">
+                                    {{ (e.employee_type or '—')|capitalize }} · {{ '%g'|format(e.daily_hours) if e.daily_hours else '?' }}hr/day · {{ e.schedule_display }}
+                                </div>
+                            </div>
                         </div>
                     </td>
                     <td class="px-3 py-2 text-xs">{{ e.codename or '—' }}</td>
@@ -96,7 +103,9 @@
                     <td class="px-3 py-2 text-xs">
                         <a href="mailto:{{ e.email }}" class="text-blue-600 hover:underline">{{ e.email }}</a>
                     </td>
-                    <td class="px-3 py-2 text-xs">{{ e.job_position or '—' }}</td>
+                    <td class="px-3 py-2 text-xs">
+                        {{ e.job_position or '—' }}
+                    </td>
                     <td class="px-3 py-2">
                         {% set role_badge = {
                             'super-admin': 'bg-purple-100 text-purple-800',

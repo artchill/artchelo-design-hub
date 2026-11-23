@@ -22,7 +22,7 @@ from models import (
     db, User, Attendance, LeaveDay, LeaveRequest, AttendanceTicket,
     Client, SalesLead, SalesInvoice,
     Project, DomainRenewal, ProjectStatusHistory, AddOn,
-    PayrollRun, PayrollEntry, PAYROLL_WORKDAYS_PER_MONTH,
+    PayrollRun, PayrollEntry, PAYROLL_WORKDAYS_PER_MONTH, OTRequest,
 )
 
 app = Flask(__name__)
@@ -297,14 +297,22 @@ def visible_tickets_query():
 @app.context_processor
 def inject_pending_counts():
     """Sidebar badges: pending leave requests/tickets (admins) and recent decisions (employees)."""
-    counts = {'pending_leave_count': 0, 'pending_ticket_count': 0,
-              'employee_unseen_decisions': 0, 'employee_unseen_tickets': 0}
+    counts = {'pending_leave_count': 0, 'pending_ticket_count': 0, 'pending_ot_count': 0,
+              'employee_unseen_decisions': 0, 'employee_unseen_tickets': 0, 'employee_unseen_ot': 0}
     if current_user.is_authenticated:
         if current_user.is_admin_or_above:
             counts['pending_leave_count'] = (visible_leave_requests_query()
                                              .filter(LeaveRequest.status == 'pending').count())
             counts['pending_ticket_count'] = (visible_tickets_query()
                                               .filter(AttendanceTicket.status == 'pending').count())
+            counts['pending_ot_count'] = (visible_ot_requests_query()
+                                          .filter(OTRequest.status == 'pending').count())
+        # Everyone can request OT (admins too), so the "My OT" badge applies to all roles
+        counts['employee_unseen_ot'] = OTRequest.query.filter(
+            OTRequest.user_id == current_user.id,
+            OTRequest.status.in_(('approved', 'rejected', 'voided')),
+            OTRequest.reviewed_at >= datetime.now() - timedelta(days=7),
+        ).count()
         if current_user.role == 'employee':
             # No "seen" tracking in the schema: counts decisions from the last 7 days
             week_ago = datetime.now() - timedelta(days=7)
@@ -372,16 +380,6 @@ def build_month_calendar(user_id, year, month):
     return calendar
 
 
-def parse_ot_hours(form):
-    """(regular, restday) OT hours from an attendance form. Blank/invalid/negative -> 0."""
-    def one(name):
-        try:
-            return max(float(form.get(name, '').strip() or 0), 0.0)
-        except ValueError:
-            return 0.0
-    return one('ot_hours_regular'), one('ot_hours_restday')
-
-
 def parse_daily_hours(raw):
     """(value, error) for the employee Daily Working Hours field (derives the hourly rate)."""
     try:
@@ -391,6 +389,29 @@ def parse_daily_hours(raw):
     if not 0 < val <= 24:
         return None, 'Daily working hours must be between 0 and 24.'
     return val, None
+
+
+def parse_schedule(form):
+    """(time_in, time_out, errors) for the optional Expected Time In/Out fields.
+    Both blank = flexible schedule; one without the other, or out <= in, is an error."""
+    errors, times = [], []
+    for name, label in (('expected_time_in', 'Time In'), ('expected_time_out', 'Time Out')):
+        raw = form.get(name, '').strip()
+        t = None
+        if raw:
+            try:
+                t = datetime.strptime(raw, '%H:%M').time()
+            except ValueError:
+                errors.append(f'Invalid {label} format.')
+        times.append(t)
+    time_in, time_out = times
+    if not errors:
+        if bool(time_in) != bool(time_out):
+            errors.append('Please provide both Time In AND Time Out, or leave both blank for flexible schedule.')
+        elif time_in and time_out <= time_in:
+            errors.append('Time Out must be after Time In (overnight shifts aren\'t supported — leave the schedule blank '
+                          'and set Working Hours per Day manually).')
+    return time_in, time_out, errors
 
 
 def parse_actual_hours(form):
@@ -1578,6 +1599,8 @@ def admin_new_employee():
         daily_hours, daily_hours_error = parse_daily_hours(daily_hours_str or '8')
         if daily_hours_error:
             errors.append(daily_hours_error)
+        expected_time_in, expected_time_out, schedule_errors = parse_schedule(request.form)
+        errors.extend(schedule_errors)
         if not all([username, password, fname, lname, role, job_position,
                     birthdate_str, date_hired_str, monthly_salary_str, employee_type,
                     email, gender]):
@@ -1629,6 +1652,8 @@ def admin_new_employee():
                            'monthly_salary': monthly_salary_str,
                            'employee_type': employee_type,
                            'daily_hours': daily_hours_str,
+                           'expected_time_in': request.form.get('expected_time_in', '').strip(),
+                           'expected_time_out': request.form.get('expected_time_out', '').strip(),
                            'codename': codename or '', 'email': email, 'gender': gender})
 
         new_user = User(
@@ -1640,6 +1665,8 @@ def admin_new_employee():
             monthly_salary=monthly_salary,
             employee_type=employee_type,
             daily_hours=daily_hours,
+            expected_time_in=expected_time_in,
+            expected_time_out=expected_time_out,
             employment_status='active',
             codename=codename, email=email, gender=gender,
         )
@@ -1686,6 +1713,8 @@ def admin_edit_employee(user_id):
         daily_hours, daily_hours_error = parse_daily_hours(request.form.get('daily_hours') or str(emp.daily_hours or 8))
         if daily_hours_error:
             errors.append(daily_hours_error)
+        expected_time_in, expected_time_out, schedule_errors = parse_schedule(request.form)
+        errors.extend(schedule_errors)
         errors.extend(validate_profile_fields(codename, email, gender, exclude_user_id=emp.id))
         avatar_data, avatar_error = read_avatar_upload(request.files.get('profile_pic'))
         if avatar_error:
@@ -1707,6 +1736,7 @@ def admin_edit_employee(user_id):
         emp.job_position = request.form.get('job_position', '').strip() or emp.job_position
         emp.employee_type = request.form.get('employee_type', emp.employee_type)
         emp.daily_hours = daily_hours
+        emp.expected_time_in, emp.expected_time_out = expected_time_in, expected_time_out
 
         birthdate_str = request.form.get('birthdate', '').strip()
         if birthdate_str:
@@ -1815,7 +1845,7 @@ def admin_edit_attendance(record_id):
             record.datetime_out = None
             record.total_hours = None
         record.task_report = task_report or None
-        record.ot_hours_regular, record.ot_hours_restday = parse_ot_hours(request.form)
+        # OT hours are not editable here: they mirror approved OT requests (see sync_attendance_ot)
         record.actual_hours = parse_actual_hours(request.form)
         record.edited_at = datetime.now()
         record.edited_by_id = current_user.id
@@ -1898,8 +1928,6 @@ def admin_add_attendance(employee_id):
             datetime_out=new_datetime_out,
             day=new_datetime_in.strftime('%A'),
             task_report=task_report or None,
-            ot_hours_regular=parse_ot_hours(request.form)[0],
-            ot_hours_restday=parse_ot_hours(request.form)[1],
             actual_hours=parse_actual_hours(request.form),
             # Backfilled records carry the same audit trail as edits
             edited_at=datetime.now(),
@@ -1909,6 +1937,9 @@ def admin_add_attendance(employee_id):
             new_record.total_hours = round(
                 (new_datetime_out - new_datetime_in).total_seconds() / 3600, 2)
         db.session.add(new_record)
+        db.session.flush()
+        # Mirror any OT already approved for that date (e.g. rest-day OT approved before backfill)
+        sync_attendance_ot(employee_id, target_date)
         db.session.commit()
         flash(f'Attendance added for {employee.full_name} on '
               f'{target_date.strftime("%B %d, %Y").replace(" 0", " ")}.', 'success')
@@ -2831,6 +2862,233 @@ def addon_delete(addon_id):
     return redirect(safe_referrer(url_for('project_edit', project_id=project_id)))
 
 
+# ---------- OT requests (Phase P-2a) ----------
+# Mirrors the LeaveRequest flow. Approved requests are the source of truth for payroll OT;
+# their hours are also mirrored onto that day's attendance record (if one exists).
+
+
+def visible_ot_requests_query():
+    """OTRequest query with super-admins' requests hidden from non-super-admin viewers."""
+    query = OTRequest.query
+    if not current_user.is_super_admin:
+        query = query.join(User, OTRequest.user_id == User.id).filter(User.role != 'super-admin')
+    return query
+
+
+def approved_ot_hours(user_id, start, end):
+    """(regular, rest_day) approved OT hours for a user with ot_date in [start, end]."""
+    rows = (db.session.query(OTRequest.ot_type, func.sum(OTRequest.hours_requested))
+            .filter(OTRequest.user_id == user_id, OTRequest.status == 'approved',
+                    OTRequest.ot_date >= start, OTRequest.ot_date <= end)
+            .group_by(OTRequest.ot_type).all())
+    totals = dict(rows)
+    return float(totals.get('regular') or 0), float(totals.get('rest_day') or 0)
+
+
+def sync_attendance_ot(user_id, d):
+    """Re-mirror approved OT for (user, date) onto that day's attendance record. Recomputed from
+    the approved requests, so repeated approve/void/delete can't drift. Returns the record or None."""
+    record = attendance_on(user_id, d)
+    if record:
+        record.ot_hours_regular, record.ot_hours_restday = approved_ot_hours(user_id, d, d)
+    return record
+
+
+@app.route('/ot/request', methods=['GET', 'POST'])
+@login_required
+def ot_request_submit():
+    pre_date = request.args.get('date', '').strip()
+    if request.method == 'POST':
+        ot_date_str = request.form.get('ot_date', '').strip()
+        ot_type = request.form.get('ot_type', '').strip()
+        hours_str = request.form.get('hours_requested', '').strip()
+        reason = request.form.get('reason', '').strip()
+        today = date.today()
+
+        errors = []
+        if ot_type not in OTRequest.TYPES:
+            errors.append('Please select an OT type.')
+        if not reason:
+            errors.append('Reason is required.')
+        try:
+            ot_date = datetime.strptime(ot_date_str, '%Y-%m-%d').date()
+        except ValueError:
+            errors.append('Invalid date.')
+            ot_date = None
+        try:
+            hours_requested = float(hours_str)
+            if hours_requested <= 0:
+                errors.append('Hours must be greater than 0.')
+            elif hours_requested > OTRequest.MAX_HOURS_PER_DAY:
+                errors.append(f'Maximum {OTRequest.MAX_HOURS_PER_DAY} hours per OT request.')
+        except ValueError:
+            errors.append('Invalid hours.')
+            hours_requested = 0
+
+        if ot_date:
+            if ot_date > today:
+                errors.append('OT can only be requested for today or past dates (after the hours are worked).')
+            elif ot_date < today - timedelta(days=OTRequest.MAX_DAYS_BACK):
+                errors.append(f'Cannot submit OT for dates more than {OTRequest.MAX_DAYS_BACK} days in the past.')
+
+        if ot_date and not errors:
+            if ot_type == 'regular':
+                if ot_date.weekday() >= 5:
+                    errors.append('That date is a weekend — submit it as Rest Day / Holiday OT.')
+                elif not attendance_on(current_user.id, ot_date):
+                    errors.append('Regular weekday OT requires attendance that day. '
+                                  'Submit as rest day OT if this was a holiday or weekend.')
+            # Combined cap per day across pending + approved requests
+            already = (db.session.query(func.coalesce(func.sum(OTRequest.hours_requested), 0))
+                       .filter(OTRequest.user_id == current_user.id, OTRequest.ot_date == ot_date,
+                               OTRequest.status.in_(('pending', 'approved'))).scalar())
+            if already + hours_requested > OTRequest.MAX_HOURS_PER_DAY:
+                errors.append(f'You already have {already:g} hr(s) of pending/approved OT on that date — '
+                              f'the total per day can\'t exceed {OTRequest.MAX_HOURS_PER_DAY} hours.')
+
+        if errors:
+            for e in errors:
+                flash(e, 'error')
+            return render_template('ot_request_form.html', form=request.form, pre_date=pre_date,
+                                   today=today, min_date=today - timedelta(days=OTRequest.MAX_DAYS_BACK))
+
+        db.session.add(OTRequest(user_id=current_user.id, ot_date=ot_date, ot_type=ot_type,
+                                 hours_requested=hours_requested, reason=reason))
+        db.session.commit()
+        flash(f'OT request submitted for {fmt_day(ot_date)} ({hours_requested:g} hrs).', 'success')
+        return redirect(url_for('my_ot_requests'))
+
+    today = date.today()
+    return render_template('ot_request_form.html', form={}, pre_date=pre_date,
+                           today=today, min_date=today - timedelta(days=OTRequest.MAX_DAYS_BACK))
+
+
+@app.route('/ot/my')
+@login_required
+def my_ot_requests():
+    reqs = (OTRequest.query.filter_by(user_id=current_user.id)
+            .order_by(OTRequest.created_at.desc()).all())
+    return render_template('my_ot_requests.html', requests=reqs, fmt_day=fmt_day)
+
+
+@app.route('/ot/<int:request_id>/cancel', methods=['POST'])
+@login_required
+def ot_request_cancel(request_id):
+    req = OTRequest.query.get_or_404(request_id)
+    if req.user_id != current_user.id:
+        abort(403)
+    if req.status != 'pending':
+        flash('Only pending requests can be cancelled.', 'error')
+        return redirect(url_for('my_ot_requests'))
+    req.status = 'cancelled'
+    db.session.commit()
+    flash('OT request cancelled.', 'success')
+    return redirect(url_for('my_ot_requests'))
+
+
+@app.route('/ot/pending')
+@role_required('admin')
+def pending_ot_requests():
+    pending = (visible_ot_requests_query().filter(OTRequest.status == 'pending')
+               .order_by(OTRequest.ot_date.asc(), OTRequest.created_at.asc()).all())
+    recent = (visible_ot_requests_query()
+              .filter(OTRequest.status.in_(('approved', 'rejected', 'voided')))
+              .order_by(OTRequest.reviewed_at.desc()).limit(30).all())
+    return render_template('pending_ot_requests.html', pending=pending, recent=recent, fmt_day=fmt_day)
+
+
+def _load_decidable_ot(request_id, verb):
+    """Shared guards for approve/reject. Returns (req, None) or (None, redirect_response)."""
+    req = OTRequest.query.get_or_404(request_id)
+    get_visible_user_or_404(req.user_id)   # admins can't act on super-admin requests
+    back = redirect(url_for('pending_ot_requests'))
+    if req.status != 'pending':
+        flash(f'Only pending requests can be {verb}.', 'error')
+        return None, back
+    if req.user_id == current_user.id and not current_user.is_super_admin:
+        flash('You can’t decide your own OT request — another admin must review it.', 'error')
+        return None, back
+    return req, None
+
+
+@app.route('/ot/<int:request_id>/approve', methods=['POST'])
+@role_required('admin')
+def ot_request_approve(request_id):
+    req, resp = _load_decidable_ot(request_id, 'approved')
+    if resp:
+        return resp
+    req.status = 'approved'
+    req.reviewed_by_id = current_user.id
+    req.reviewed_at = datetime.now()
+    db.session.flush()
+    record = sync_attendance_ot(req.user_id, req.ot_date)
+    db.session.commit()
+    msg = (f'OT approved for {req.user.full_name} on {fmt_day(req.ot_date, with_year=False)} '
+           f'({req.hours_requested:g} hrs {req.ot_type_label}).')
+    if not record:
+        msg += ' No attendance record that day — payroll still picks it up from the approved request.'
+    flash(msg, 'success')
+    return redirect(url_for('pending_ot_requests'))
+
+
+@app.route('/ot/<int:request_id>/reject', methods=['POST'])
+@role_required('admin')
+def ot_request_reject(request_id):
+    req, resp = _load_decidable_ot(request_id, 'rejected')
+    if resp:
+        return resp
+    admin_note = request.form.get('admin_note', '').strip()
+    if not admin_note:
+        flash('Rejection reason is required.', 'error')
+        return redirect(url_for('pending_ot_requests'))
+    req.status = 'rejected'
+    req.reviewed_by_id = current_user.id
+    req.reviewed_at = datetime.now()
+    prepend_admin_note(req, admin_note)
+    db.session.commit()
+    flash(f'OT request rejected for {req.user.full_name}.', 'success')
+    return redirect(url_for('pending_ot_requests'))
+
+
+@app.route('/ot/<int:request_id>/void', methods=['POST'])
+@role_required('admin')
+def ot_request_void(request_id):
+    """Reverse an approval (keeps the record). The OT comes off attendance and future payroll runs."""
+    req = OTRequest.query.get_or_404(request_id)
+    get_visible_user_or_404(req.user_id)
+    if req.status != 'approved':
+        flash('Only approved requests can be voided.', 'error')
+        return redirect(url_for('pending_ot_requests'))
+    admin_note = request.form.get('admin_note', '').strip()
+    if not admin_note:
+        flash('Void reason is required.', 'error')
+        return redirect(url_for('pending_ot_requests'))
+    prior = f' (was approved' + (f' by {req.reviewed_by.full_name}' if req.reviewed_by else '') + ')'
+    prepend_admin_note(req, f'[VOIDED by {current_user.full_name}{prior}]: {admin_note}')
+    req.status = 'voided'
+    req.reviewed_by_id = current_user.id
+    req.reviewed_at = datetime.now()
+    db.session.flush()
+    sync_attendance_ot(req.user_id, req.ot_date)
+    db.session.commit()
+    flash(f'OT voided for {req.user.full_name}.', 'success')
+    return redirect(url_for('pending_ot_requests'))
+
+
+@app.route('/ot/<int:request_id>/delete', methods=['POST'])
+@role_required('super-admin')
+def ot_request_delete(request_id):
+    """Super-admin only: hard delete. An approved request's OT is removed from attendance too."""
+    req = OTRequest.query.get_or_404(request_id)
+    user_id, ot_date, name = req.user_id, req.ot_date, req.user.full_name
+    db.session.delete(req)
+    db.session.flush()
+    sync_attendance_ot(user_id, ot_date)
+    db.session.commit()
+    flash(f'OT request from {name} permanently deleted.', 'success')
+    return redirect(url_for('pending_ot_requests'))
+
+
 # ---------- Payroll (Phase P-1) ----------
 # Admin + super-admin can manage payroll. Super-admins are never payroll subjects,
 # so their salaries are never visible to admins here.
@@ -2947,6 +3205,8 @@ def payroll_new():
             # Absent = elapsed weekdays with neither attendance nor approved leave. Weekdays before
             # date_hired count as absent too, which prorates a mid-cutoff hire.
             absent_days = len(elapsed_weekdays - worked_dates - leave_dates)
+            # OT = approved OT requests dated in the cutoff (admin can still override on the row)
+            ot_regular, ot_restday = approved_ot_hours(emp.id, cutoff_start, cutoff_end)
 
             entry = PayrollEntry(
                 payroll_run_id=run.id,
@@ -2960,8 +3220,9 @@ def payroll_new():
                 leave_days=len(leave_dates),
                 absent_days=absent_days,
                 base_pay=round(monthly_salary / salary_divisor, 2) if monthly_salary else 0,
-                # Late / undertime / OT start at 0 and are entered by the admin. Attendance OT
-                # is NOT summed: OT pay needs an approved OT request (Phase P-2).
+                ot_hours_regular=ot_regular,
+                ot_hours_restday=ot_restday,
+                # Late / undertime start at 0 and are entered by the admin
             )
             entry.recalculate()
             run.entries.append(entry)
@@ -2970,8 +3231,14 @@ def payroll_new():
         refresh_payroll_totals(run)
         db.session.commit()
 
-        flash(f'Payroll generated for {run.employee_count} employees. Base pay set; '
-              f'review late/absent/OT before finalizing.', 'success')
+        flash(f'Payroll generated for {run.employee_count} employees. Base pay and approved OT set; '
+              f'review late/absent before finalizing.', 'success')
+        pending_ot = (OTRequest.query.join(User, OTRequest.user_id == User.id)
+                      .filter(OTRequest.status == 'pending', User.role.in_(['admin', 'employee']),
+                              OTRequest.ot_date >= cutoff_start, OTRequest.ot_date <= cutoff_end).count())
+        if pending_ot:
+            flash(f'{pending_ot} OT request(s) in this cutoff are still pending and were not included. '
+                  f'Review them under OT Requests, then regenerate or enter the hours on the row.', 'warning')
         if cutoff_end > today:
             flash(f'This cutoff ends after today, so absences are only counted through '
                   f'{fmt_day(today)}. Regenerate after the cutoff ends.', 'warning')
