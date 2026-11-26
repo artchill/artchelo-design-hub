@@ -1,0 +1,136 @@
+{% extends 'base.html' %}
+{% block title %}My Dashboard{% endblock %}
+{% block content %}
+<div class="max-w-5xl mx-auto">
+    <div class="mb-6">
+        <h1 class="text-3xl font-bold text-slate-800">Welcome back, {{ current_user.fname }}!</h1>
+        <p class="text-slate-500">{{ today.strftime('%A, %B %d, %Y').replace(' 0', ' ') }}</p>
+    </div>
+
+    <!-- Today's status -->
+    <div class="bg-gradient-to-r from-blue-600 to-blue-700 rounded-2xl p-6 mb-6 text-white">
+        <div class="flex flex-wrap items-center justify-between gap-4">
+            <div>
+                <div class="text-sm opacity-90">Today's Status</div>
+                <div class="text-2xl font-bold mt-1">{{ today_status }}</div>
+                <div class="text-sm opacity-90 mt-1">
+                    Your schedule: {{ current_user.schedule_display }}
+                    {% if current_user.daily_hours %}· {{ '%g'|format(current_user.daily_hours) }} hrs/day{% endif %}
+                </div>
+            </div>
+            <a href="{{ url_for('employee_dashboard') }}"
+               class="bg-white text-blue-700 hover:bg-blue-50 px-4 py-2 rounded-lg font-semibold text-sm shadow-sm">
+                <i class="fa-solid {{ 'fa-right-from-bracket' if today_state == 'working' else 'fa-right-to-bracket' }}"></i>
+                {{ 'Time Out' if today_state == 'working' else 'Time In / Out' }}
+            </a>
+        </div>
+    </div>
+
+    <!-- Quick stats -->
+    <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
+        <div class="bg-white border border-slate-200 rounded-2xl p-5">
+            <div class="text-xs uppercase text-slate-500">Days Worked (MTD)</div>
+            <div class="text-3xl font-bold text-slate-800 mt-2">{{ my_attendance_count }}</div>
+            <div class="text-xs text-slate-500 mt-1">this month</div>
+        </div>
+
+        {% if my_leave_data %}
+        <a href="{{ url_for('my_leave_requests') }}" class="bg-white border border-slate-200 rounded-2xl p-5 hover:shadow transition">
+            <div class="text-xs uppercase text-slate-500">Leave Balance</div>
+            <div class="text-3xl font-bold {{ 'text-red-600' if my_leave_data.remaining <= 0 else ('text-amber-600' if my_leave_data.remaining <= 3 else 'text-green-700') }} mt-2">
+                {{ my_leave_data.remaining }}
+            </div>
+            <div class="text-xs text-slate-500 mt-1">of {{ my_leave_data.cap }} remaining ({{ my_leave_data.total_used }} used · VL {{ my_leave_data.vl_used }} / SL {{ my_leave_data.sl_used }})</div>
+        </a>
+        {% else %}
+        <div class="bg-slate-50 border border-slate-200 rounded-2xl p-5">
+            <div class="text-xs uppercase text-slate-500">Leave Balance</div>
+            <div class="text-sm text-slate-500 mt-2">Not eligible</div>
+            <div class="text-xs text-slate-400 mt-1">Leaves are for full-time employees</div>
+        </div>
+        {% endif %}
+
+        <a href="{{ url_for('my_ot_requests') }}" class="bg-white border border-slate-200 rounded-2xl p-5 hover:shadow transition">
+            <div class="text-xs uppercase text-slate-500">Approved OT This Cutoff</div>
+            <div class="text-3xl font-bold text-purple-700 mt-2">{{ '%g'|format(my_ot_hours) }}h</div>
+            <div class="text-xs text-slate-500 mt-1">
+                ≈ ₱{{ "{:,.2f}".format(my_ot_pay) }} OT pay{% if my_ot_pending %} · {{ '%g'|format(my_ot_pending) }}h pending{% endif %}
+            </div>
+        </a>
+    </div>
+
+    <!-- Payslip estimate -->
+    <div class="bg-white border border-slate-200 rounded-2xl p-5 mb-6">
+        <h2 class="text-lg font-semibold text-slate-800 mb-1"><i class="fa-solid fa-money-check-dollar mr-1 text-slate-400"></i> My Next Payslip (estimate)</h2>
+        <p class="text-sm text-slate-500 mb-4">For cutoff {{ fmt_day(cutoff_start, with_year=False) }} - {{ fmt_day(cutoff_end) }}</p>
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div>
+                <div class="text-xs text-slate-500">Base Pay</div>
+                <div class="text-xl font-semibold text-slate-800">₱{{ "{:,.2f}".format(my_base) }}</div>
+            </div>
+            <div>
+                <div class="text-xs text-slate-500">OT Pay (approved)</div>
+                <div class="text-xl font-semibold text-purple-700">+₱{{ "{:,.2f}".format(my_ot_pay) }}</div>
+            </div>
+            <div class="bg-green-50 rounded-lg p-3">
+                <div class="text-xs text-slate-500">Estimated Total</div>
+                <div class="text-xl font-bold text-green-700">₱{{ "{:,.2f}".format(my_estimate) }}</div>
+            </div>
+        </div>
+        <p class="text-xs text-slate-500 mt-3">
+            <i class="fa-solid fa-circle-info"></i>
+            Estimate excludes absences, late/undertime, government deductions (SSS, PhilHealth, Pag-IBIG) and loans.
+            Your final payslip will reflect the actual amounts.
+        </p>
+    </div>
+
+    <!-- Quick actions -->
+    <div class="bg-white border border-slate-200 rounded-2xl p-5 mb-6">
+        <h2 class="text-lg font-semibold text-slate-800 mb-4"><i class="fa-solid fa-bolt mr-1 text-slate-400"></i> Quick Actions</h2>
+        <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
+            {% if current_user.is_leave_eligible %}
+            <a href="{{ url_for('leave_request') }}" class="bg-blue-50 hover:bg-blue-100 text-blue-700 rounded-lg p-4 text-center transition">
+                <i class="fa-solid fa-calendar-plus text-2xl"></i>
+                <div class="text-sm font-medium mt-2">Request Leave</div>
+            </a>
+            {% else %}
+            <a href="{{ url_for('employee_dashboard') }}" class="bg-blue-50 hover:bg-blue-100 text-blue-700 rounded-lg p-4 text-center transition">
+                <i class="fa-solid fa-user-clock text-2xl"></i>
+                <div class="text-sm font-medium mt-2">My Attendance</div>
+            </a>
+            {% endif %}
+            <a href="{{ url_for('ot_request_submit') }}" class="bg-purple-50 hover:bg-purple-100 text-purple-700 rounded-lg p-4 text-center transition">
+                <i class="fa-solid fa-business-time text-2xl"></i>
+                <div class="text-sm font-medium mt-2">Submit OT</div>
+            </a>
+            <a href="{{ url_for('submit_ticket') }}" class="bg-amber-50 hover:bg-amber-100 text-amber-700 rounded-lg p-4 text-center transition">
+                <i class="fa-solid fa-ticket text-2xl"></i>
+                <div class="text-sm font-medium mt-2">File Ticket</div>
+            </a>
+            <a href="{{ url_for('change_password') }}" class="bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg p-4 text-center transition">
+                <i class="fa-solid fa-key text-2xl"></i>
+                <div class="text-sm font-medium mt-2">Change Password</div>
+            </a>
+        </div>
+    </div>
+
+    <!-- My recent requests -->
+    <div class="bg-white border border-slate-200 rounded-2xl p-5">
+        <h2 class="text-lg font-semibold text-slate-800 mb-4"><i class="fa-solid fa-list-ul mr-1 text-slate-400"></i> My Recent Requests</h2>
+        {% if my_recent %}
+        <div>
+            {% for a in my_recent %}
+            <div class="flex items-center gap-3 py-2 border-b border-slate-100 last:border-0">
+                <i class="fa-solid {{ a.icon }} text-{{ a.color }}-500 w-5 text-center"></i>
+                <div class="flex-1 text-sm text-slate-700">{{ a.text }}</div>
+                <span class="{{ a.badge }} px-2 py-0.5 rounded-full text-xs font-semibold uppercase">{{ a.status }}</span>
+                <div class="text-xs text-slate-400 w-14 text-right">{{ fmt_day(a.timestamp.date(), with_year=False) if a.timestamp else '—' }}</div>
+            </div>
+            {% endfor %}
+        </div>
+        {% else %}
+        <p class="text-sm text-slate-500">No recent requests. Use Quick Actions above to submit one.</p>
+        {% endif %}
+    </div>
+</div>
+{% endblock %}

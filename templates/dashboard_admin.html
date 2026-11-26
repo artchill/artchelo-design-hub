@@ -1,0 +1,272 @@
+{% extends 'base.html' %}
+{% block title %}Operations Dashboard{% endblock %}
+{% block content %}
+{% set status_icons = {
+    'done': 'fa-circle-check text-green-500', 'working': 'fa-circle-dot text-blue-500',
+    'leave': 'fa-umbrella-beach text-amber-500', 'weekend': 'fa-moon text-slate-400',
+    'upcoming': 'fa-clock text-slate-400', 'absent': 'fa-circle-xmark text-red-500',
+} %}
+<div class="mb-6">
+    <h1 class="text-3xl font-bold text-slate-800">Operations Dashboard</h1>
+    <p class="text-slate-500">{{ today.strftime('%A, %B %d, %Y').replace(' 0', ' ') }}</p>
+</div>
+
+<!-- Row 1: Snapshot cards -->
+<div class="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+    <a href="{{ url_for('admin_employees') }}" class="bg-white border border-slate-200 rounded-2xl p-5 hover:shadow transition">
+        <div class="flex items-center justify-between">
+            <div class="text-xs uppercase text-slate-500">Active Team</div>
+            <i class="fa-solid fa-users text-blue-500"></i>
+        </div>
+        <div class="text-3xl font-bold text-slate-800 mt-2">{{ active_team_count }}</div>
+    </a>
+    <div class="bg-white border border-slate-200 rounded-2xl p-5">
+        <div class="flex items-center justify-between">
+            <div class="text-xs uppercase text-slate-500">Present Today</div>
+            <i class="fa-solid fa-user-check text-green-500"></i>
+        </div>
+        <div class="text-3xl font-bold text-slate-800 mt-2">{{ present_count }} <span class="text-sm font-normal text-slate-400">of {{ active_team_count }}</span></div>
+    </div>
+    <a href="{{ url_for('admin_leaves') }}" class="bg-white border border-slate-200 rounded-2xl p-5 hover:shadow transition">
+        <div class="flex items-center justify-between">
+            <div class="text-xs uppercase text-slate-500">On Leave Today</div>
+            <i class="fa-solid fa-umbrella-beach text-amber-500"></i>
+        </div>
+        <div class="text-3xl font-bold text-slate-800 mt-2">{{ on_leave_today }}</div>
+    </a>
+    <div class="bg-white border border-slate-200 rounded-2xl p-5">
+        <div class="flex items-center justify-between">
+            <div class="text-xs uppercase text-slate-500">Pending Approvals</div>
+            <i class="fa-solid fa-bell {{ 'text-red-500' if total_pending else 'text-slate-300' }}"></i>
+        </div>
+        <div class="text-3xl font-bold text-slate-800 mt-2">{{ total_pending }}</div>
+        <div class="text-xs text-slate-500 mt-1">
+            <a href="{{ url_for('pending_leave_requests') }}" class="hover:underline">{{ leave_pending_count }} leave</a> ·
+            <a href="{{ url_for('pending_tickets') }}" class="hover:underline">{{ ticket_pending_count }} ticket</a> ·
+            <a href="{{ url_for('pending_ot_requests') }}" class="hover:underline">{{ ot_pending_count }} OT</a>
+        </div>
+    </div>
+</div>
+
+<!-- Row 2: Today's attendance + Pending queue preview -->
+<div class="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
+    <div class="bg-white border border-slate-200 rounded-2xl p-5">
+        <div class="flex items-center justify-between mb-4">
+            <h2 class="text-lg font-semibold text-slate-800"><i class="fa-solid fa-clock mr-1 text-slate-400"></i> Today's Attendance</h2>
+            <a href="{{ url_for('admin_dashboard') }}" class="text-sm text-blue-600 hover:underline">Attendance →</a>
+        </div>
+        {% if employees_today %}
+        <div>
+            {% for e in employees_today %}
+            <div class="flex items-center justify-between gap-3 py-2 border-b border-slate-100 last:border-0">
+                <div class="flex items-center gap-2 min-w-0">
+                    <i class="fa-solid {{ status_icons[e.status] }}"></i>
+                    <div class="min-w-0">
+                        <div class="font-medium text-slate-800 text-sm truncate">{{ e.name }}</div>
+                        <div class="text-xs text-slate-500">{{ e.schedule }}</div>
+                    </div>
+                </div>
+                <div class="text-xs text-slate-600 whitespace-nowrap">{{ e.detail }}</div>
+            </div>
+            {% endfor %}
+        </div>
+        {% else %}
+        <p class="text-sm text-slate-500">No active employees.</p>
+        {% endif %}
+    </div>
+
+    <div class="bg-white border border-slate-200 rounded-2xl p-5">
+        <div class="flex items-center justify-between mb-4">
+            <h2 class="text-lg font-semibold text-slate-800"><i class="fa-solid fa-bell mr-1 text-slate-400"></i> Pending Approvals</h2>
+            <span class="text-sm text-slate-500">{{ total_pending }} item{{ 's' if total_pending != 1 }}</span>
+        </div>
+        {% if pending_preview %}
+        <div class="space-y-1">
+            {% for p in pending_preview %}
+            <a href="{{ p.url }}" class="flex items-center gap-3 py-2 px-3 rounded-lg hover:bg-slate-50 transition">
+                <i class="fa-solid {{ p.icon }} text-{{ p.color }}-500 w-5 text-center"></i>
+                <div class="flex-1 min-w-0">
+                    <div class="font-medium text-slate-800 text-sm">{{ p.employee }}</div>
+                    <div class="text-xs text-slate-500 truncate">{{ p.type }}: {{ p.detail }}</div>
+                </div>
+                <i class="fa-solid fa-chevron-right text-slate-400 text-xs"></i>
+            </a>
+            {% endfor %}
+        </div>
+        {% if total_pending > pending_preview|length %}
+        <p class="text-xs text-slate-400 mt-2 px-3">+ {{ total_pending - pending_preview|length }} more in the queues above</p>
+        {% endif %}
+        {% else %}
+        <div class="text-center py-6">
+            <i class="fa-solid fa-circle-check text-4xl text-green-400 mb-2"></i>
+            <p class="text-sm text-slate-500">All caught up!</p>
+        </div>
+        {% endif %}
+    </div>
+</div>
+
+<!-- Row 3: Current cutoff payroll -->
+<div class="bg-white border border-slate-200 rounded-2xl p-5 mb-6">
+    <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+        <h2 class="text-lg font-semibold text-slate-800">
+            <i class="fa-solid fa-money-check-dollar mr-1 text-slate-400"></i>
+            Current Cutoff: {{ fmt_day(payroll_preview.cutoff_start, with_year=False) }} - {{ fmt_day(payroll_preview.cutoff_end) }}
+        </h2>
+        {% if payroll_preview.exists %}
+            <a href="{{ url_for('payroll_edit', run_id=payroll_preview.run_id) }}" class="text-sm text-blue-600 hover:underline">View Payroll →</a>
+        {% else %}
+            <a href="{{ url_for('payroll_new') }}" class="text-sm bg-blue-600 hover:bg-blue-700 text-white px-3 py-1.5 rounded">Generate →</a>
+        {% endif %}
+    </div>
+    <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div class="bg-blue-50 rounded-lg p-4">
+            <div class="text-xs uppercase text-slate-500">{{ 'Gross' if payroll_preview.exists else 'Est. Gross' }}</div>
+            <div class="text-2xl font-bold text-blue-700">₱{{ "{:,.2f}".format(payroll_preview.est_gross) }}</div>
+        </div>
+        <div class="bg-red-50 rounded-lg p-4">
+            <div class="text-xs uppercase text-slate-500">{{ 'Deductions' if payroll_preview.exists else 'Est. Deductions' }}</div>
+            <div class="text-2xl font-bold text-red-600">₱{{ "{:,.2f}".format(payroll_preview.est_deductions) }}</div>
+        </div>
+        <div class="bg-green-50 rounded-lg p-4">
+            <div class="text-xs uppercase text-slate-500">{{ 'Net' if payroll_preview.exists else 'Est. Net' }}</div>
+            <div class="text-2xl font-bold text-green-700">₱{{ "{:,.2f}".format(payroll_preview.est_net) }}</div>
+        </div>
+    </div>
+    <p class="text-xs text-slate-500 mt-3">
+        {{ payroll_preview.employee_count }} employees ·
+        {% if payroll_preview.exists %}
+            Status: <span class="font-semibold">{{ payroll_preview.run_status.upper() }}</span>
+        {% else %}
+            No payroll run yet — showing a live estimate (base pay only: no absences, OT or deductions)
+        {% endif %}
+    </p>
+</div>
+
+<!-- Row 4: Charts -->
+<div class="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
+    <div class="bg-white border border-slate-200 rounded-2xl p-5">
+        <h2 class="text-lg font-semibold text-slate-800 mb-4"><i class="fa-solid fa-chart-column mr-1 text-slate-400"></i> Attendance This Month</h2>
+        <div class="relative h-56"><canvas id="attendanceChart"></canvas></div>
+        <p class="text-xs text-slate-400 mt-2">People present per weekday (team of {{ attendance_chart.team_size }})</p>
+    </div>
+    <div class="bg-white border border-slate-200 rounded-2xl p-5">
+        <h2 class="text-lg font-semibold text-slate-800 mb-4"><i class="fa-solid fa-umbrella-beach mr-1 text-slate-400"></i> Leave Usage This Year</h2>
+        {% if leave_chart.labels %}
+        <div class="relative h-56"><canvas id="leaveChart"></canvas></div>
+        <p class="text-xs text-slate-400 mt-2">VL + SL days vs the {{ leave_chart.cap }}-day yearly cap · full-time employees only</p>
+        {% else %}
+        <p class="text-sm text-slate-500 py-10 text-center">No leave-eligible (full-time) employees.</p>
+        {% endif %}
+    </div>
+</div>
+
+<!-- Row 5: Team schedules -->
+<div class="bg-white border border-slate-200 rounded-2xl p-5 mb-6">
+    <div class="flex items-center justify-between mb-4">
+        <h2 class="text-lg font-semibold text-slate-800"><i class="fa-solid fa-calendar-week mr-1 text-slate-400"></i> Team Schedules</h2>
+        <a href="{{ url_for('admin_employees') }}" class="text-sm text-blue-600 hover:underline">Manage →</a>
+    </div>
+    {% if team_schedules %}
+    <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+        {% for t in team_schedules %}
+        <div class="border border-slate-200 rounded-lg p-3">
+            <div class="font-medium text-slate-800">{{ t.name }}</div>
+            <div class="text-xs text-slate-500 capitalize">{{ t.employee_type }} · {{ '%g'|format(t.daily_hours) if t.daily_hours else '?' }} hrs/day</div>
+            <div class="text-sm {{ 'text-slate-400' if t.schedule == 'Flexible' else 'text-blue-700' }} mt-1">{{ t.schedule }}</div>
+        </div>
+        {% endfor %}
+    </div>
+    {% else %}
+    <p class="text-sm text-slate-500">No team schedules.</p>
+    {% endif %}
+</div>
+
+<!-- Row 6: Activity feed -->
+<div class="bg-white border border-slate-200 rounded-2xl p-5 mb-6">
+    <h2 class="text-lg font-semibold text-slate-800 mb-4"><i class="fa-solid fa-list-ul mr-1 text-slate-400"></i> Recent Activity</h2>
+    {% if activity %}
+    <div>
+        {% for a in activity %}
+        <div class="flex items-start gap-3 py-2 border-b border-slate-100 last:border-0">
+            <i class="fa-solid {{ a.icon }} text-{{ a.color }}-500 mt-1 w-5 text-center"></i>
+            <div class="flex-1">
+                <div class="text-sm text-slate-700">{{ a.text }}</div>
+                <div class="text-xs text-slate-400">{{ a.timestamp.strftime('%b %d, %Y %I:%M %p').replace(' 0', ' ') if a.timestamp else '—' }}</div>
+            </div>
+        </div>
+        {% endfor %}
+    </div>
+    {% else %}
+    <p class="text-sm text-slate-500">No recent activity.</p>
+    {% endif %}
+</div>
+
+<!-- Row 7: Business quick links -->
+<div class="bg-slate-100 border border-slate-200 rounded-2xl p-5">
+    <div class="flex items-center justify-between mb-3">
+        <h2 class="text-sm uppercase text-slate-500">Business Overview</h2>
+        <a href="{{ url_for('business_dashboard') }}" class="text-xs text-blue-600 hover:underline">Full business dashboard →</a>
+    </div>
+    <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <a href="{{ url_for('sales_overview') }}" class="bg-white rounded-lg p-4 hover:shadow transition">
+            <div class="text-xs text-slate-500">Revenue MTD (paid invoices)</div>
+            <div class="text-xl font-bold text-slate-800">${{ "{:,.2f}".format(business_quick.revenue_mtd) }}</div>
+        </a>
+        <a href="{{ url_for('projects_list') }}" class="bg-white rounded-lg p-4 hover:shadow transition">
+            <div class="text-xs text-slate-500">Active Projects</div>
+            <div class="text-xl font-bold text-slate-800">{{ business_quick.active_projects }}</div>
+        </a>
+        <a href="{{ url_for('sales_invoices') }}" class="bg-white rounded-lg p-4 hover:shadow transition">
+            <div class="text-xs text-slate-500">Open Invoices (sent / overdue)</div>
+            <div class="text-xl font-bold text-slate-800">{{ business_quick.open_invoices }}</div>
+        </a>
+    </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+<script>
+(function () {
+    if (typeof Chart === 'undefined') return;
+    const att = document.getElementById('attendanceChart');
+    if (att) {
+        new Chart(att, {
+            type: 'bar',
+            data: {
+                labels: {{ attendance_chart.labels | tojson }},
+                datasets: [{
+                    label: 'Present',
+                    data: {{ attendance_chart.data | tojson }},
+                    backgroundColor: 'rgba(59, 130, 246, 0.6)',
+                    borderColor: 'rgba(59, 130, 246, 1)',
+                    borderWidth: 1,
+                }]
+            },
+            options: {
+                responsive: true, maintainAspectRatio: false,
+                scales: { y: { beginAtZero: true, suggestedMax: {{ attendance_chart.team_size }}, ticks: { stepSize: 1, precision: 0 } } },
+                plugins: { legend: { display: false } }
+            }
+        });
+    }
+    const leave = document.getElementById('leaveChart');
+    if (leave) {
+        const used = {{ leave_chart.used | tojson }};
+        const cap = {{ leave_chart.cap }};
+        new Chart(leave, {
+            type: 'bar',
+            data: {
+                labels: {{ leave_chart.labels | tojson }},
+                datasets: [
+                    { label: 'Used', data: used, backgroundColor: 'rgba(245, 158, 11, 0.7)', stack: 's' },
+                    { label: 'Remaining', data: used.map(u => Math.max(0, cap - u)), backgroundColor: 'rgba(16, 185, 129, 0.4)', stack: 's' },
+                ]
+            },
+            options: {
+                responsive: true, maintainAspectRatio: false,
+                scales: { x: { stacked: true }, y: { stacked: true, beginAtZero: true, max: cap, ticks: { precision: 0 } } }
+            }
+        });
+    }
+})();
+</script>
+{% endblock %}

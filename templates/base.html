@@ -180,6 +180,10 @@
                     </a>
                 </div>
             {% else %}
+                <a href="{{ url_for('dashboard') }}" class="sidebar-link">
+                    <i class="fa-solid fa-gauge-high w-5 text-center"></i>
+                    <span>Dashboard</span>
+                </a>
                 <a href="{{ url_for('employee_dashboard') }}" class="sidebar-link">
                     <i class="fa-solid fa-user-clock w-5 text-center"></i>
                     <span>My Attendance</span>

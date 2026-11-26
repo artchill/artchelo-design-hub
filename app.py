@@ -2287,8 +2287,245 @@ def sales_client_delete(client_id):
 # ========== MAIN DASHBOARD ==========
 
 @app.route('/dashboard')
-@role_required('admin')
+@login_required
 def dashboard():
+    """Role-based home: HR/operations command center for admins, personal view for employees."""
+    if current_user.is_admin_or_above:
+        return _admin_dashboard()
+    return _employee_dashboard()
+
+
+def current_cutoff(d):
+    """Semi-monthly cutoff containing `d`: 1-15 or 16-end of month."""
+    if d.day <= 15:
+        return d.replace(day=1), d.replace(day=15)
+    return d.replace(day=16), d.replace(day=monthrange(d.year, d.month)[1])
+
+
+def fmt_time(dt_or_t):
+    return dt_or_t.strftime('%I:%M %p').lstrip('0')
+
+
+def day_status(user, records, leave, d, now):
+    """(status, detail) for one person's day: leave / working / done / upcoming / weekend / absent."""
+    if leave:
+        return 'leave', f'On {leave.leave_type.upper()}'
+    if records:
+        first_in = min(r.datetime_in for r in records)
+        if any(r.datetime_out is None for r in records):
+            return 'working', f'In at {fmt_time(first_in)}'
+        return 'done', f'{fmt_time(first_in)} - {fmt_time(max(r.datetime_out for r in records))}'
+    if d.weekday() >= 5:
+        return 'weekend', 'Weekend'
+    if user.expected_time_in and now.time() < user.expected_time_in:
+        return 'upcoming', f'Starts {fmt_time(user.expected_time_in)}'
+    return 'absent', 'Not clocked in'
+
+
+def _admin_dashboard():
+    today = date.today()
+    now = datetime.now()
+    day_start = datetime.combine(today, datetime.min.time())
+    day_end = day_start + timedelta(days=1)
+
+    # Team = active admins + employees. Super-admins are never part of the HR team view
+    # (admins can't see them anywhere; super-admins aren't payroll subjects).
+    team = (User.query.filter(User.role.in_(['admin', 'employee']), User.employment_status == 'active')
+            .order_by(User.fname, User.lname).all())
+    team_ids = [u.id for u in team]
+
+    # --- Snapshot ---
+    today_records = (Attendance.query.filter(Attendance.user_id.in_(team_ids),
+                                             Attendance.datetime_in >= day_start,
+                                             Attendance.datetime_in < day_end).all()) if team_ids else []
+    records_by_user = {}
+    for a in today_records:
+        records_by_user.setdefault(a.user_id, []).append(a)
+    leaves_today = {l.user_id: l for l in LeaveDay.query.filter(LeaveDay.date == today,
+                                                                 LeaveDay.user_id.in_(team_ids)).all()} if team_ids else {}
+
+    leave_pending = visible_leave_requests_query().filter(LeaveRequest.status == 'pending')
+    ticket_pending = visible_tickets_query().filter(AttendanceTicket.status == 'pending')
+    ot_pending = visible_ot_requests_query().filter(OTRequest.status == 'pending')
+    leave_pending_count, ticket_pending_count, ot_pending_count = (
+        leave_pending.count(), ticket_pending.count(), ot_pending.count())
+
+    # Pending preview: newest 5 across all three queues
+    pending_preview = []
+    for lr in leave_pending.order_by(LeaveRequest.created_at.desc()).limit(5):
+        pending_preview.append({'type': 'Leave', 'icon': 'fa-calendar-days', 'color': 'blue', 'created': lr.created_at,
+                                'employee': lr.user.full_name,
+                                'detail': f'{lr.leave_type.upper()} · {lr.date_range_label}',
+                                'url': url_for('pending_leave_requests')})
+    for tk in ticket_pending.order_by(AttendanceTicket.created_at.desc()).limit(5):
+        pending_preview.append({'type': 'Ticket', 'icon': 'fa-ticket', 'color': 'amber', 'created': tk.created_at,
+                                'employee': tk.user.full_name,
+                                'detail': f'{tk.type_label} on {fmt_day(tk.target_date, with_year=False)}',
+                                'url': url_for('pending_tickets')})
+    for ot in ot_pending.order_by(OTRequest.created_at.desc()).limit(5):
+        pending_preview.append({'type': 'OT', 'icon': 'fa-business-time', 'color': 'purple', 'created': ot.created_at,
+                                'employee': ot.user.full_name,
+                                'detail': f'{ot.hours_requested:g} hrs {ot.ot_type_short} on {fmt_day(ot.ot_date, with_year=False)}',
+                                'url': url_for('pending_ot_requests')})
+    pending_preview.sort(key=lambda p: p['created'] or datetime.min, reverse=True)
+    pending_preview = pending_preview[:5]
+
+    # --- Today's attendance ---
+    employees_today = []
+    for emp in team:
+        status, detail = day_status(emp, records_by_user.get(emp.id, []), leaves_today.get(emp.id), today, now)
+        employees_today.append({'name': emp.full_name, 'schedule': emp.schedule_display,
+                                'status': status, 'detail': detail})
+
+    # --- Current cutoff payroll ---
+    cutoff_start, cutoff_end = current_cutoff(today)
+    run = (PayrollRun.query.filter_by(cutoff_start=cutoff_start, cutoff_end=cutoff_end)
+           .order_by(PayrollRun.id.desc()).first())
+    payroll_preview = {'cutoff_start': cutoff_start, 'cutoff_end': cutoff_end, 'exists': run is not None,
+                       'run_id': run.id if run else None, 'run_status': run.status if run else None}
+    if run:
+        payroll_preview.update(est_gross=run.total_gross or 0, est_deductions=run.total_deductions or 0,
+                               est_net=run.total_net or 0, employee_count=run.employee_count or 0)
+    else:
+        base = round(sum((e.monthly_salary or 0) / 2 for e in team), 2)   # base pay only
+        payroll_preview.update(est_gross=base, est_deductions=0, est_net=base, employee_count=len(team))
+
+    # --- Chart: people present per weekday this month ---
+    month_start = today.replace(day=1)
+    weekdays = [month_start + timedelta(days=i) for i in range((today - month_start).days + 1)]
+    weekdays = [d for d in weekdays if d.weekday() < 5]
+    present_by_day = {d: set() for d in weekdays}
+    if team_ids:
+        for uid, dt_in in db.session.query(Attendance.user_id, Attendance.datetime_in).filter(
+                Attendance.user_id.in_(team_ids), Attendance.datetime_in >= datetime.combine(month_start, datetime.min.time()),
+                Attendance.datetime_in < day_end):
+            if dt_in.date() in present_by_day:
+                present_by_day[dt_in.date()].add(uid)
+    attendance_chart = {'labels': [fmt_day(d, with_year=False) for d in weekdays],
+                        'data': [len(present_by_day[d]) for d in weekdays], 'team_size': len(team)}
+
+    # --- Chart: leave usage this year (leave-eligible only) ---
+    eligible = [e for e in team if e.is_leave_eligible]
+    balances = [get_leave_balance(e.id, today.year) for e in eligible]
+    leave_chart = {'labels': [e.fname for e in eligible],
+                   'used': [b['total_used'] for b in balances],
+                   'cap': LEAVE_CAP_PER_YEAR}
+
+    # --- Team schedules ---
+    team_schedules = [{'name': e.full_name, 'employee_type': e.employee_type or '—',
+                       'daily_hours': e.daily_hours, 'schedule': e.schedule_display} for e in team]
+
+    # --- Recent activity (decisions + payroll), privacy-filtered by the visible_* queries ---
+    activity = []
+    for pr in PayrollRun.query.order_by(PayrollRun.id.desc()).limit(5):
+        verb, ts = {'paid': ('marked PAID', pr.paid_at), 'finalized': ('FINALIZED', pr.finalized_at)}.get(
+            pr.status, ('created (draft)', pr.created_at))
+        activity.append({'timestamp': ts or pr.created_at, 'icon': 'fa-money-check-dollar',
+                         'color': {'paid': 'green', 'finalized': 'blue'}.get(pr.status, 'slate'),
+                         'text': f'Payroll {pr.title.replace("Payroll: ", "")} {verb}'})
+    decision_colors = {'approved': 'green', 'rejected': 'red', 'voided': 'orange'}
+    decided = ('approved', 'rejected', 'voided')
+    for lr in (visible_leave_requests_query().filter(LeaveRequest.status.in_(decided), LeaveRequest.approved_at.isnot(None))
+               .order_by(LeaveRequest.approved_at.desc()).limit(5)):
+        activity.append({'timestamp': lr.approved_at, 'icon': 'fa-calendar-check', 'color': decision_colors[lr.status],
+                         'text': f"{lr.user.full_name}'s leave ({lr.leave_type.upper()} {lr.date_range_label}) {lr.status.upper()}"})
+    for ot in (visible_ot_requests_query().filter(OTRequest.status.in_(decided), OTRequest.reviewed_at.isnot(None))
+               .order_by(OTRequest.reviewed_at.desc()).limit(5)):
+        activity.append({'timestamp': ot.reviewed_at, 'icon': 'fa-business-time', 'color': decision_colors[ot.status],
+                         'text': f"{ot.user.full_name}'s OT ({ot.hours_requested:g} hrs, {fmt_day(ot.ot_date, with_year=False)}) {ot.status.upper()}"})
+    for tk in (visible_tickets_query().filter(AttendanceTicket.status.in_(decided), AttendanceTicket.reviewed_at.isnot(None))
+               .order_by(AttendanceTicket.reviewed_at.desc()).limit(5)):
+        activity.append({'timestamp': tk.reviewed_at, 'icon': 'fa-ticket', 'color': decision_colors[tk.status],
+                         'text': f"{tk.user.full_name}'s attendance ticket ({tk.type_label}) {tk.status.upper()}"})
+    activity.sort(key=lambda a: a['timestamp'] or datetime.min, reverse=True)
+    activity = activity[:10]
+
+    # --- Business quick links ---
+    business_quick = {
+        'revenue_mtd': db.session.query(func.coalesce(func.sum(SalesInvoice.amount), 0)).filter(
+            SalesInvoice.status == 'paid', SalesInvoice.paid_date >= month_start,
+            SalesInvoice.paid_date <= today).scalar(),
+        'active_projects': Project.query.filter_by(status='ongoing').count(),
+        'open_invoices': SalesInvoice.query.filter(SalesInvoice.status.in_(('sent', 'overdue'))).count(),
+    }
+
+    return render_template('dashboard_admin.html',
+                           today=today, fmt_day=fmt_day,
+                           active_team_count=len(team),
+                           present_count=len(records_by_user),
+                           on_leave_today=len(leaves_today),
+                           total_pending=leave_pending_count + ticket_pending_count + ot_pending_count,
+                           leave_pending_count=leave_pending_count,
+                           ticket_pending_count=ticket_pending_count,
+                           ot_pending_count=ot_pending_count,
+                           pending_preview=pending_preview,
+                           employees_today=employees_today,
+                           payroll_preview=payroll_preview,
+                           attendance_chart=attendance_chart,
+                           leave_chart=leave_chart,
+                           team_schedules=team_schedules,
+                           activity=activity,
+                           business_quick=business_quick)
+
+
+def _employee_dashboard():
+    today = date.today()
+    now = datetime.now()
+    me = current_user
+    day_start = datetime.combine(today, datetime.min.time())
+
+    records_today = Attendance.query.filter(Attendance.user_id == me.id, Attendance.datetime_in >= day_start,
+                                            Attendance.datetime_in < day_start + timedelta(days=1)).all()
+    leave_today = LeaveDay.query.filter_by(user_id=me.id, date=today).first()
+    status, detail = day_status(me, records_today, leave_today, today, now)
+    today_status = {'working': f'Clocked in at {detail[6:]}', 'done': f'Worked {detail}'}.get(status, detail)
+
+    month_start = today.replace(day=1)
+    worked_dates = {dt_in.date() for (dt_in,) in db.session.query(Attendance.datetime_in).filter(
+        Attendance.user_id == me.id, Attendance.datetime_in >= datetime.combine(month_start, datetime.min.time()),
+        Attendance.datetime_in < day_start + timedelta(days=1))}
+
+    my_leave_data = get_leave_balance(me.id, today.year) if me.is_leave_eligible else None
+
+    # OT = approved OT requests in the current cutoff (what payroll pays)
+    cutoff_start, cutoff_end = current_cutoff(today)
+    ot_reg, ot_rest = approved_ot_hours(me.id, cutoff_start, cutoff_end)
+    ot_pending_hours = (db.session.query(func.coalesce(func.sum(OTRequest.hours_requested), 0))
+                        .filter(OTRequest.user_id == me.id, OTRequest.status == 'pending',
+                                OTRequest.ot_date >= cutoff_start, OTRequest.ot_date <= cutoff_end).scalar())
+    rate = me.hourly_rate
+    my_ot_pay = round(ot_reg * rate * 1.25 + ot_rest * rate * 1.69, 2)
+    my_base = round((me.monthly_salary or 0) / 2, 2)
+
+    my_recent = []
+    for lr in LeaveRequest.query.filter_by(user_id=me.id).order_by(LeaveRequest.created_at.desc()).limit(5):
+        my_recent.append({'icon': 'fa-calendar-days', 'color': 'blue', 'timestamp': lr.created_at,
+                          'status': lr.status, 'badge': lr.status_badge_class,
+                          'text': f'Leave · {lr.leave_type.upper()} {lr.date_range_label}'})
+    for ot in OTRequest.query.filter_by(user_id=me.id).order_by(OTRequest.created_at.desc()).limit(5):
+        my_recent.append({'icon': 'fa-business-time', 'color': 'purple', 'timestamp': ot.created_at,
+                          'status': ot.status, 'badge': ot.status_badge_class,
+                          'text': f'OT · {ot.hours_requested:g} hrs {ot.ot_type_short} on {fmt_day(ot.ot_date, with_year=False)}'})
+    for tk in AttendanceTicket.query.filter_by(user_id=me.id).order_by(AttendanceTicket.created_at.desc()).limit(5):
+        my_recent.append({'icon': 'fa-ticket', 'color': 'amber', 'timestamp': tk.created_at,
+                          'status': tk.status, 'badge': tk.status_badge_class,
+                          'text': f'Ticket · {tk.type_label} on {fmt_day(tk.target_date, with_year=False)}'})
+    my_recent.sort(key=lambda a: a['timestamp'] or datetime.min, reverse=True)
+
+    return render_template('dashboard_employee.html',
+                           today=today, fmt_day=fmt_day, today_status=today_status, today_state=status,
+                           my_attendance_count=len(worked_dates),
+                           my_leave_data=my_leave_data,
+                           my_ot_hours=ot_reg + ot_rest, my_ot_pending=float(ot_pending_hours),
+                           my_ot_pay=my_ot_pay, my_base=my_base, my_estimate=round(my_base + my_ot_pay, 2),
+                           cutoff_start=cutoff_start, cutoff_end=cutoff_end,
+                           my_recent=my_recent[:5])
+
+
+@app.route('/dashboard/business')
+@role_required('admin')
+def business_dashboard():
+    """The previous sales/projects analytics dashboard (unchanged), linked from the Business row."""
     today = date.today()
     month_start = date(today.year, today.month, 1)
     last_month_start = (month_start - timedelta(days=1)).replace(day=1)
