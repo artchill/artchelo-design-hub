@@ -1,0 +1,271 @@
+{% extends 'base.html' %}
+{% block title %}{{ user.full_name }} - Team{% endblock %}
+{% block content %}
+{% set money = "{:,.2f}" %}
+{% macro row(label, value, cls='font-medium') -%}
+<div class="flex justify-between gap-4"><span class="text-slate-500">{{ label }}</span><span class="{{ cls }} text-right">{{ value }}</span></div>
+{%- endmacro %}
+<div class="max-w-6xl mx-auto">
+    <!-- Header: back + actions -->
+    <div class="no-print flex flex-wrap items-center justify-between gap-3 mb-6">
+        <a href="{{ url_for('admin_employees') }}" class="text-sm text-slate-600 hover:underline">
+            <i class="fa-solid fa-arrow-left"></i> Back to Team
+        </a>
+        <div class="flex flex-wrap gap-2">
+            {% if not user.is_super_admin %}
+            <a href="{{ url_for('admin_employee_tracker', employee_id=user.id) }}" class="bg-slate-100 hover:bg-slate-200 text-slate-700 px-4 py-2 rounded-lg text-sm">
+                <i class="fa-solid fa-calendar"></i> Attendance Tracker
+            </a>
+            {% endif %}
+            <a href="{{ url_for('admin_edit_employee', user_id=user.id) }}" class="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg text-sm">
+                <i class="fa-solid fa-pen"></i> Edit
+            </a>
+            <button type="button" onclick="window.print()" class="bg-slate-100 hover:bg-slate-200 text-slate-700 px-4 py-2 rounded-lg text-sm">
+                <i class="fa-solid fa-print"></i> Print
+            </button>
+        </div>
+    </div>
+
+    <!-- Profile header -->
+    <div class="bg-white border border-slate-200 rounded-2xl p-6 mb-6">
+        <div class="flex flex-col sm:flex-row items-start gap-6">
+            <div class="flex-shrink-0">
+                {% if user.avatar_url %}
+                    <img src="{{ user.avatar_url }}" alt="{{ user.full_name }}" class="w-32 h-32 rounded-full object-cover border-4 border-slate-100">
+                {% else %}
+                    <div class="w-32 h-32 rounded-full bg-gradient-to-br from-blue-500 to-blue-700 flex items-center justify-center text-white text-5xl font-bold">
+                        {{ user.initials }}
+                    </div>
+                {% endif %}
+            </div>
+
+            <div class="flex-1 min-w-0">
+                <div class="flex flex-wrap items-center gap-2 mb-1">
+                    <h1 class="text-3xl font-bold text-slate-800">{{ user.full_name }}</h1>
+                    {% if user.role == 'super-admin' %}
+                        <span class="bg-purple-100 text-purple-700 px-2 py-1 rounded text-xs font-semibold">SUPER ADMIN</span>
+                    {% elif user.role == 'admin' %}
+                        <span class="bg-blue-100 text-blue-700 px-2 py-1 rounded text-xs font-semibold">ADMIN</span>
+                    {% else %}
+                        <span class="bg-slate-100 text-slate-700 px-2 py-1 rounded text-xs font-semibold">EMPLOYEE</span>
+                    {% endif %}
+                </div>
+                {% if user.codename %}<p class="text-sm text-slate-500 mb-2">"{{ user.codename }}"</p>{% endif %}
+                <p class="text-lg text-slate-700">{{ user.job_position or '—' }}</p>
+                <div class="flex flex-wrap gap-x-4 gap-y-1 mt-3 text-sm text-slate-500">
+                    <span><i class="fa-solid fa-envelope mr-1"></i> <a href="mailto:{{ user.email }}" class="hover:underline">{{ user.email }}</a></span>
+                    <span><i class="fa-solid fa-user mr-1"></i> {{ user.username }}</span>
+                    {% if user.gender %}
+                        <span><i class="fa-solid fa-venus-mars mr-1"></i> {{ user.gender.replace('_', ' ').title() }}</span>
+                    {% endif %}
+                </div>
+            </div>
+
+            <div class="sm:text-right">
+                {% set st = user.employment_status or 'active' %}
+                <div class="inline-block px-3 py-1 rounded-full text-xs font-semibold mb-2
+                    {% if st == 'active' %}bg-green-100 text-green-700{% else %}bg-slate-100 text-slate-600{% endif %}">
+                    {{ st.replace('_', ' ').upper() }}
+                </div>
+                <div class="text-sm text-slate-500">
+                    <div>{{ (user.employee_type or '—')|title }}</div>
+                    <div>{{ '%g'|format(daily_hours) }} hrs/day · {{ user.schedule_display }}</div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Personal & Employment + Compensation -->
+    <div class="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
+        <div class="bg-white border border-slate-200 rounded-2xl p-5">
+            <h2 class="text-lg font-semibold text-slate-800 mb-4"><i class="fa-solid fa-id-card mr-1 text-slate-400"></i> Personal & Employment</h2>
+            <div class="space-y-2 text-sm">
+                {{ row('Birthdate', fmt_day(user.birthdate) if user.birthdate else '—') }}
+                {{ row('Age', user.age if user.age is not none else '—') }}
+                {{ row('Date Hired', fmt_day(user.date_hired) if user.date_hired else '—') }}
+                {{ row('Tenure', tenure_text) }}
+                {{ row('Employee Type', (user.employee_type or '—')|capitalize) }}
+                {{ row('Status', (user.employment_status or '—').replace('_', ' ')|capitalize) }}
+                {% if user.resignation_date %}{{ row('Resignation Date', fmt_day(user.resignation_date)) }}{% endif %}
+                {{ row('Leave Eligible', 'Yes (full-time)' if user.is_leave_eligible else 'No') }}
+            </div>
+        </div>
+
+        <div class="bg-white border border-slate-200 rounded-2xl p-5">
+            <h2 class="text-lg font-semibold text-slate-800 mb-4"><i class="fa-solid fa-money-check-dollar mr-1 text-slate-400"></i> Compensation</h2>
+            <div class="space-y-2 text-sm">
+                {{ row('Monthly Salary', '₱' ~ money.format(monthly), 'font-semibold text-slate-800') }}
+                {{ row('Semi-Monthly Base', '₱' ~ money.format(semi_monthly), 'font-semibold text-blue-700') }}
+                {{ row('Daily Rate (÷ 22)', '₱' ~ money.format(daily_rate)) }}
+                {{ row('Hourly Rate (÷ ' ~ ('%g'|format(daily_hours)) ~ ' h)', '₱' ~ money.format(hourly_rate)) }}
+                {{ row('Work Hours/Day', ('%g'|format(daily_hours)) ~ ' hrs') }}
+                {{ row('Schedule', user.schedule_display) }}
+            </div>
+            {% if user.is_super_admin %}
+            <p class="text-xs text-slate-400 mt-3"><i class="fa-solid fa-circle-info"></i> Super-admins are not included in payroll runs.</p>
+            {% endif %}
+        </div>
+    </div>
+
+    <!-- Attendance / Leave / OT -->
+    <div class="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-6">
+        <div class="bg-white border border-slate-200 rounded-2xl p-5">
+            <h2 class="text-sm font-semibold text-slate-600 uppercase mb-3"><i class="fa-solid fa-clock mr-1"></i> Attendance (MTD)</h2>
+            <div class="text-3xl font-bold text-slate-800 mb-1">{{ attendance_summary.days_worked }}/{{ attendance_summary.expected }}</div>
+            <div class="text-xs text-slate-500">days worked of weekdays so far this month</div>
+            <div class="mt-3 pt-3 border-t border-slate-100 space-y-1 text-xs">
+                {{ row('Leave Days', attendance_summary.leave_days, 'text-blue-600 font-semibold') }}
+                {{ row('Absent', attendance_summary.absent_days, 'text-red-600 font-semibold') }}
+                {{ row('Hours Clocked', ('%g'|format(attendance_summary.total_hours)) ~ 'h', 'font-semibold') }}
+                {% if attendance_summary.open_session %}{{ row('Right now', 'Clocked in', 'text-green-700 font-semibold') }}{% endif %}
+            </div>
+        </div>
+
+        <div class="bg-white border border-slate-200 rounded-2xl p-5">
+            <h2 class="text-sm font-semibold text-slate-600 uppercase mb-3"><i class="fa-solid fa-umbrella-beach mr-1"></i> Leave ({{ today.year }})</h2>
+            {% if leave_summary %}
+                <div class="text-3xl font-bold {{ 'text-red-600' if leave_summary.remaining <= 0 else ('text-amber-600' if leave_summary.remaining <= 3 else 'text-green-700') }} mb-1">
+                    {{ leave_summary.remaining }}
+                </div>
+                <div class="text-xs text-slate-500">of {{ leave_summary.cap }} remaining</div>
+                <div class="mt-3 pt-3 border-t border-slate-100 space-y-1 text-xs">
+                    {{ row('VL used', leave_summary.vl_used, 'font-semibold') }}
+                    {{ row('SL used', leave_summary.sl_used, 'font-semibold') }}
+                    {{ row('Total used', leave_summary.total_used, 'font-semibold') }}
+                </div>
+            {% else %}
+                <div class="text-sm text-slate-500 mt-2">Not eligible ({{ user.employee_type or 'employment type not set' }})</div>
+                <div class="text-xs text-slate-400 mt-1">Leaves are for full-time employees.</div>
+            {% endif %}
+        </div>
+
+        <div class="bg-white border border-slate-200 rounded-2xl p-5">
+            <h2 class="text-sm font-semibold text-slate-600 uppercase mb-3"><i class="fa-solid fa-business-time mr-1"></i> OT (Current Cutoff)</h2>
+            <div class="text-3xl font-bold text-purple-700 mb-1">{{ '%g'|format(ot_summary.total_hours) }}h</div>
+            <div class="text-xs text-slate-500">approved ({{ fmt_day(ot_summary.cutoff_start, with_year=False) }} - {{ fmt_day(ot_summary.cutoff_end, with_year=False) }})</div>
+            <div class="mt-3 pt-3 border-t border-slate-100 space-y-1 text-xs">
+                {{ row('Regular (1.25×)', ('%g'|format(ot_summary.ot_reg)) ~ 'h', 'font-semibold') }}
+                {{ row('Rest Day (1.69×)', ('%g'|format(ot_summary.ot_rest)) ~ 'h', 'font-semibold') }}
+                {{ row('Pending requests', ot_summary.pending_count, 'text-amber-600 font-semibold') }}
+                {{ row('Est. OT Pay', '₱' ~ money.format(ot_summary.estimated_pay), 'text-green-700 font-semibold') }}
+            </div>
+        </div>
+    </div>
+
+    <!-- Recent leave + OT requests -->
+    <div class="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
+        <div class="bg-white border border-slate-200 rounded-2xl p-5">
+            <h2 class="text-lg font-semibold text-slate-800 mb-4"><i class="fa-solid fa-calendar-days mr-1 text-slate-400"></i> Recent Leave Requests</h2>
+            {% if recent_leaves %}
+                <div>
+                    {% for lr in recent_leaves %}
+                    <div class="flex items-center justify-between gap-3 py-2 border-b border-slate-100 last:border-0">
+                        <div class="min-w-0">
+                            <div class="font-medium text-slate-800 text-sm">{{ lr.leave_type.upper() }} · {{ lr.date_range_label }}</div>
+                            <div class="text-xs text-slate-500 truncate max-w-xs">{{ lr.reason }}</div>
+                        </div>
+                        <span class="inline-block px-2 py-1 rounded-full text-xs font-semibold {{ lr.status_badge_class }}">{{ lr.status.upper() }}</span>
+                    </div>
+                    {% endfor %}
+                </div>
+            {% else %}
+                <p class="text-sm text-slate-500">No leave requests on file.</p>
+            {% endif %}
+        </div>
+
+        <div class="bg-white border border-slate-200 rounded-2xl p-5">
+            <h2 class="text-lg font-semibold text-slate-800 mb-4"><i class="fa-solid fa-business-time mr-1 text-slate-400"></i> Recent OT Requests</h2>
+            {% if recent_ot %}
+                <div>
+                    {% for ot in recent_ot %}
+                    <div class="flex items-center justify-between gap-3 py-2 border-b border-slate-100 last:border-0">
+                        <div class="min-w-0">
+                            <div class="font-medium text-slate-800 text-sm">{{ '%g'|format(ot.hours_requested) }}h · {{ fmt_day(ot.ot_date) }}</div>
+                            <div class="text-xs text-slate-500">{{ ot.ot_type_label }}</div>
+                        </div>
+                        <span class="inline-block px-2 py-1 rounded-full text-xs font-semibold {{ ot.status_badge_class }}">{{ ot.status.upper() }}</span>
+                    </div>
+                    {% endfor %}
+                </div>
+            {% else %}
+                <p class="text-sm text-slate-500">No OT requests on file.</p>
+            {% endif %}
+        </div>
+    </div>
+
+    <!-- Payroll history -->
+    <div class="bg-white border border-slate-200 rounded-2xl p-5 mb-6">
+        <h2 class="text-lg font-semibold text-slate-800 mb-4"><i class="fa-solid fa-money-check-dollar mr-1 text-slate-400"></i> Recent Payroll Entries</h2>
+        {% if recent_payroll %}
+            <div class="overflow-x-auto">
+                <table class="w-full text-sm">
+                    <thead class="text-xs uppercase text-slate-500 border-b border-slate-200">
+                        <tr>
+                            <th class="px-3 py-2 text-left">Cutoff</th>
+                            <th class="px-3 py-2 text-left">Status</th>
+                            <th class="px-3 py-2 text-right">Base</th>
+                            <th class="px-3 py-2 text-right">Gross</th>
+                            <th class="px-3 py-2 text-right">Deductions</th>
+                            <th class="px-3 py-2 text-right">Net</th>
+                        </tr>
+                    </thead>
+                    <tbody class="divide-y divide-slate-100">
+                        {% for pe in recent_payroll %}
+                        <tr>
+                            <td class="px-3 py-2 whitespace-nowrap">
+                                <a href="{{ url_for('payroll_edit', run_id=pe.payroll_run_id) }}#entry-{{ pe.id }}" class="hover:underline">
+                                    {{ fmt_day(pe.payroll_run.cutoff_start, with_year=False) }} - {{ fmt_day(pe.payroll_run.cutoff_end) }}
+                                </a>
+                            </td>
+                            <td class="px-3 py-2"><span class="inline-block px-2 py-0.5 rounded-full text-xs font-semibold {{ pe.payroll_run.status_badge_class }}">{{ pe.payroll_run.status.upper() }}</span></td>
+                            <td class="px-3 py-2 text-right">₱{{ money.format(pe.base_pay or 0) }}</td>
+                            <td class="px-3 py-2 text-right text-blue-700 font-semibold">₱{{ money.format(pe.gross_pay or 0) }}</td>
+                            <td class="px-3 py-2 text-right text-red-600">₱{{ money.format(pe.total_deductions or 0) }}</td>
+                            <td class="px-3 py-2 text-right text-green-700 font-bold">₱{{ money.format(pe.net_pay or 0) }}</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        {% else %}
+            <p class="text-sm text-slate-500">No payroll entries yet.</p>
+        {% endif %}
+    </div>
+
+    <!-- Recent tickets -->
+    <div class="bg-white border border-slate-200 rounded-2xl p-5">
+        <h2 class="text-lg font-semibold text-slate-800 mb-4"><i class="fa-solid fa-ticket mr-1 text-slate-400"></i> Recent Attendance Tickets (30 days)</h2>
+        <div class="flex gap-4 mb-3 text-xs">
+            <div><span class="text-slate-500">Pending:</span> <span class="font-semibold text-amber-600">{{ ticket_summary.pending }}</span></div>
+            <div><span class="text-slate-500">Approved (30d):</span> <span class="font-semibold text-green-700">{{ ticket_summary.approved_30d }}</span></div>
+        </div>
+        {% if ticket_summary.recent %}
+            <div>
+                {% for tk in ticket_summary.recent %}
+                <div class="flex items-center justify-between gap-3 py-2 border-b border-slate-100 last:border-0">
+                    <div class="min-w-0">
+                        <div class="font-medium text-slate-800 text-sm">{{ tk.type_label }} · {{ fmt_day(tk.target_date) }}</div>
+                        <div class="text-xs text-slate-500 truncate max-w-md">{{ tk.reason }}</div>
+                    </div>
+                    <span class="inline-block px-2 py-1 rounded-full text-xs font-semibold {{ tk.status_badge_class }}">{{ tk.status.upper() }}</span>
+                </div>
+                {% endfor %}
+            </div>
+        {% else %}
+            <p class="text-sm text-slate-500">No tickets in the last 30 days.</p>
+        {% endif %}
+    </div>
+
+    <p class="hidden print:block text-xs text-slate-400 mt-6">Printed {{ fmt_day(today) }} · Artchelo Design Business Hub</p>
+</div>
+
+<style>
+@media print {
+    aside, .no-print, #toast-container { display: none !important; }
+    body { background: white !important; }
+    main { overflow: visible !important; }
+    .bg-white { box-shadow: none !important; border: 1px solid #ddd !important; break-inside: avoid; }
+    a { color: inherit !important; text-decoration: none !important; }
+}
+</style>
+{% endblock %}

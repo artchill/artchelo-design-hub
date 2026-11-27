@@ -1681,6 +1681,100 @@ def admin_new_employee():
     return render_template('admin_new_employee.html', form_data={})
 
 
+def tenure_label(start, today):
+    """'2y 3m' / '4 years' / '5 months' / '12 days' by calendar months (not 365/30 approximations)."""
+    if not start or start > today:
+        return '—'
+    months = (today.year - start.year) * 12 + (today.month - start.month) - (today.day < start.day)
+    years, months = divmod(months, 12)
+    if years and months:
+        return f'{years}y {months}m'
+    if years:
+        return f'{years} year{"s" if years != 1 else ""}'
+    if months:
+        return f'{months} month{"s" if months != 1 else ""}'
+    days = (today - start).days
+    return f'{days} day{"s" if days != 1 else ""}'
+
+
+@app.route('/admin/employees/<int:user_id>/view')
+@role_required('admin')
+def admin_employee_view(user_id):
+    """Read-only HR profile. Admins get a 404 for super-admins (same rule as the rest of Team)."""
+    user = get_visible_user_or_404(user_id)
+    today = date.today()
+    day_end = datetime.combine(today + timedelta(days=1), datetime.min.time())
+
+    # Compensation — same rounding as payroll generation
+    monthly = user.monthly_salary or 0
+    daily_hours = user.daily_hours or 8
+    daily_rate = round(monthly / PAYROLL_WORKDAYS_PER_MONTH, 2) if monthly else 0
+    hourly_rate = round(daily_rate / daily_hours, 2) if daily_hours else 0
+
+    # Attendance this month. Absent = past weekdays (since hire) with neither attendance nor VL/SL;
+    # today is never counted absent, so the number doesn't jump before they clock in.
+    month_start = today.replace(day=1)
+    records = Attendance.query.filter(
+        Attendance.user_id == user.id,
+        Attendance.datetime_in >= datetime.combine(month_start, datetime.min.time()),
+        Attendance.datetime_in < day_end).all()
+    worked_dates = {a.datetime_in.date() for a in records}
+    leave_dates = {row[0] for row in db.session.query(LeaveDay.date).filter(
+        LeaveDay.user_id == user.id, LeaveDay.date >= month_start, LeaveDay.date <= today,
+        func.upper(LeaveDay.leave_type).in_(PAID_LEAVE_TYPES))}
+    first_day = max(month_start, user.date_hired) if user.date_hired else month_start
+    weekdays = [first_day + timedelta(days=i) for i in range((today - first_day).days + 1)] if first_day <= today else []
+    weekdays = [d for d in weekdays if d.weekday() < 5]
+    attendance_summary = {
+        'days_worked': len(worked_dates),
+        'leave_days': len(leave_dates),
+        'absent_days': len({d for d in weekdays if d < today} - worked_dates - leave_dates),
+        'expected': len(weekdays),
+        'total_hours': round(sum(a.total_hours or 0 for a in records if a.datetime_out), 2),
+        'open_session': any(a.datetime_out is None for a in records),
+    }
+
+    leave_summary = get_leave_balance(user.id, today.year) if user.is_leave_eligible else None
+    recent_leaves = (LeaveRequest.query.filter_by(user_id=user.id)
+                     .order_by(LeaveRequest.created_at.desc()).limit(5).all())
+
+    # OT — approved requests in the current cutoff (what payroll pays)
+    cutoff_start, cutoff_end = current_cutoff(today)
+    ot_reg, ot_rest = approved_ot_hours(user.id, cutoff_start, cutoff_end)
+    ot_summary = {
+        'cutoff_start': cutoff_start, 'cutoff_end': cutoff_end,
+        'ot_reg': ot_reg, 'ot_rest': ot_rest, 'total_hours': ot_reg + ot_rest,
+        'pending_count': OTRequest.query.filter_by(user_id=user.id, status='pending').count(),
+        'estimated_pay': round(ot_reg * hourly_rate * 1.25 + ot_rest * hourly_rate * 1.69, 2),
+    }
+    recent_ot = OTRequest.query.filter_by(user_id=user.id).order_by(OTRequest.created_at.desc()).limit(5).all()
+
+    since = datetime.combine(today - timedelta(days=30), datetime.min.time())
+    ticket_summary = {
+        'pending': AttendanceTicket.query.filter_by(user_id=user.id, status='pending').count(),
+        'approved_30d': AttendanceTicket.query.filter(
+            AttendanceTicket.user_id == user.id, AttendanceTicket.status == 'approved',
+            AttendanceTicket.created_at >= since).count(),
+        'recent': (AttendanceTicket.query.filter(AttendanceTicket.user_id == user.id,
+                                                 AttendanceTicket.created_at >= since)
+                   .order_by(AttendanceTicket.created_at.desc()).limit(5).all()),
+    }
+
+    recent_payroll = (PayrollEntry.query.join(PayrollRun, PayrollEntry.payroll_run_id == PayrollRun.id)
+                      .filter(PayrollEntry.user_id == user.id)
+                      .order_by(PayrollRun.cutoff_start.desc(), PayrollRun.id.desc()).limit(3).all())
+
+    return render_template('admin_employee_view.html',
+                           user=user, today=today, fmt_day=fmt_day,
+                           tenure_text=tenure_label(user.date_hired, today),
+                           monthly=monthly, daily_hours=daily_hours, daily_rate=daily_rate,
+                           hourly_rate=hourly_rate, semi_monthly=round(monthly / 2, 2),
+                           attendance_summary=attendance_summary,
+                           leave_summary=leave_summary, recent_leaves=recent_leaves,
+                           ot_summary=ot_summary, recent_ot=recent_ot,
+                           ticket_summary=ticket_summary, recent_payroll=recent_payroll)
+
+
 @app.route('/admin/employees/<int:user_id>/edit', methods=['GET', 'POST'])
 @role_required('admin')
 def admin_edit_employee(user_id):
