@@ -65,8 +65,9 @@
         <p class="text-sm text-slate-500 mb-4">For cutoff {{ fmt_day(cutoff_start, with_year=False) }} - {{ fmt_day(cutoff_end) }}</p>
         <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div>
-                <div class="text-xs text-slate-500">Base Pay</div>
+                <div class="text-xs text-slate-500">{{ 'Basic Pay (hours so far)' if my_hourly else 'Base Pay' }}</div>
                 <div class="text-xl font-semibold text-slate-800">₱{{ "{:,.2f}".format(my_base) }}</div>
+                {% if my_hourly %}<div class="text-xs text-slate-500">{{ '%g'|format(my_hours) }} h × ₱{{ "%.2f"|format(my_rate) }}/hr</div>{% endif %}
             </div>
             <div>
                 <div class="text-xs text-slate-500">OT Pay (approved)</div>
@@ -79,7 +80,9 @@
         </div>
         <p class="text-xs text-slate-500 mt-3">
             <i class="fa-solid fa-circle-info"></i>
-            Estimate excludes absences, late/undertime, government deductions (SSS, PhilHealth, Pag-IBIG) and loans.
+            {% if my_hourly %}You're paid per hour — this grows as you log hours through the cutoff (days still clocked in aren't counted yet).
+            {% else %}Estimate excludes absences and late/undertime.{% endif %}
+            It also excludes government deductions (SSS, PhilHealth, Pag-IBIG) and loans.
             Your final payslip will reflect the actual amounts.
         </p>
     </div>

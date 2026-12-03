@@ -543,11 +543,16 @@ class PayrollRun(db.Model):
 
 
 class PayrollEntry(db.Model):
-    """One employee's pay for a PayrollRun — FIXED SALARY minus deductions.
+    """One employee's pay for a PayrollRun. Two pay models, chosen at generation from the
+    employee's type and snapshotted in `pay_model` so later type changes never alter old entries:
 
-    base_pay = monthly_salary / 2 per semi-monthly cutoff (fixed at generation); time-related
-    deductions (absent / late / undertime) come off gross; statutory + loan deductions off net.
-    monthly_salary, daily_hours, daily_rate and hourly_rate are snapshots taken at generation.
+      fixed  (full-time):             base_pay = monthly_salary / 2 (set at generation);
+                                      absent / late / undertime deducted from gross.
+      hourly (part-time, outsourced): base_pay = hours_worked x hourly_rate; no absent / late /
+                                      undertime deductions (fewer hours = less pay naturally).
+
+    OT (1.25x / 1.69x), allowances and statutory/loan deductions apply to both.
+    monthly_salary, daily_hours, daily_rate, hourly_rate and employee_type are snapshots.
     """
     __tablename__ = 'payroll_entry'
     id = db.Column(db.Integer, primary_key=True)
@@ -555,6 +560,8 @@ class PayrollEntry(db.Model):
     user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
 
     # Snapshot of employee state at time of generation
+    employee_type = db.Column(db.String(20), default='full-time')
+    pay_model = db.Column(db.String(10), default='fixed')  # fixed / hourly — drives recalculate()
     monthly_salary = db.Column(db.Float, default=0.0)  # actual monthly pay
     daily_hours = db.Column(db.Float, default=8.0)
     daily_rate = db.Column(db.Float, default=0.0)      # monthly_salary / 22
@@ -563,10 +570,11 @@ class PayrollEntry(db.Model):
     # Attendance summary for the cutoff
     expected_workdays = db.Column(db.Integer, default=0)
     days_worked = db.Column(db.Float, default=0.0)
+    hours_worked = db.Column(db.Float, default=0.0)    # hourly model: paid hours in the cutoff
     leave_days = db.Column(db.Float, default=0.0)
     absent_days = db.Column(db.Float, default=0.0)
 
-    # Base pay (fixed semi-monthly)
+    # Base pay (fixed: half-month salary; hourly: hours x rate)
     base_pay = db.Column(db.Float, default=0.0)
 
     # Deductions from base (time-related)
@@ -604,7 +612,7 @@ class PayrollEntry(db.Model):
     user = db.relationship('User', foreign_keys=[user_id])
 
     # Manually editable numeric fields (everything else is computed by recalculate())
-    INPUT_FIELDS = ('days_worked', 'absent_days', 'leave_days',
+    INPUT_FIELDS = ('days_worked', 'hours_worked', 'absent_days', 'leave_days',
                     'base_pay', 'daily_rate', 'hourly_rate',
                     'late_minutes', 'undertime_hours',
                     'ot_hours_regular', 'ot_hours_restday',
@@ -613,23 +621,43 @@ class PayrollEntry(db.Model):
                     'sss_loan', 'pagibig_loan', 'cash_advance',
                     'other_deduction')
 
+    HOURLY_TYPES = ('part-time', 'outsourced')
+
+    @staticmethod
+    def pay_model_for(employee_type):
+        return 'hourly' if employee_type in PayrollEntry.HOURLY_TYPES else 'fixed'
+
+    @property
+    def is_hourly_based(self):
+        """True for pay-per-hour entries (part-time / outsourced at generation time)."""
+        return self.pay_model == 'hourly'
+
+    @property
+    def payment_model_label(self):
+        return 'Pay per Hour' if self.is_hourly_based else 'Fixed Salary'
+
     def recalculate(self):
-        """Recalculate all computed fields. base_pay stays fixed from generation."""
+        """Recalculate all computed fields for this entry's pay model."""
         # Unset columns are None until flushed; treat them as 0
         for f in self.INPUT_FIELDS:
             if getattr(self, f) is None:
                 setattr(self, f, 0.0)
         minute_rate = (self.hourly_rate / 60) if self.hourly_rate else 0
 
-        # Time-based deductions
-        # Proportional to the cutoff's own workdays, so a fully absent cutoff nets exactly 0
-        # (base is a fixed half-month, but cutoffs have 10-12 weekdays, not always 11)
-        if self.expected_workdays and self.expected_workdays > 0:
-            self.absent_deduction = round((self.absent_days / self.expected_workdays) * self.base_pay, 2)
+        if self.is_hourly_based:
+            # Pay per hour: base follows the hours; nothing to deduct for absence/lateness
+            self.base_pay = round(self.hours_worked * self.hourly_rate, 2)
+            self.absent_deduction = self.late_deduction = self.undertime_deduction = 0
         else:
-            self.absent_deduction = 0
-        self.late_deduction = round(self.late_minutes * minute_rate, 2)
-        self.undertime_deduction = round(self.undertime_hours * self.hourly_rate, 2)
+            # Fixed salary: base_pay stays as set at generation (monthly / 2, admin-overridable).
+            # Absent deduction is proportional to the cutoff's own workdays, so a fully absent
+            # cutoff nets exactly 0 (cutoffs have 10-12 weekdays, not always 11)
+            if self.expected_workdays and self.expected_workdays > 0:
+                self.absent_deduction = round((self.absent_days / self.expected_workdays) * self.base_pay, 2)
+            else:
+                self.absent_deduction = 0
+            self.late_deduction = round(self.late_minutes * minute_rate, 2)
+            self.undertime_deduction = round(self.undertime_hours * self.hourly_rate, 2)
 
         # OT pay (manual input for now)
         self.ot_pay = round((self.ot_hours_regular * self.hourly_rate * 1.25) +

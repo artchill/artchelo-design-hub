@@ -54,7 +54,7 @@
 
         <div class="bg-slate-50 border border-slate-200 rounded p-2 text-xs text-slate-600">
             <i class="fa-solid fa-circle-info"></i> OT comes from <strong>approved OT requests</strong> — any OT already approved
-            for this date is attached automatically when you save. Actual Hours is a record only and doesn't affect payroll.
+            for this date is attached automatically when you save. Actual Hours overrides the paid hours for part-time / outsourced (pay-per-hour) employees.
         </div>
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div>
@@ -62,7 +62,7 @@
                 <input type="number" step="0.25" min="0" max="24" name="actual_hours" value="{{ request.form.get('actual_hours', '') }}"
                        placeholder="Auto from time in/out"
                        class="w-full border border-slate-300 rounded px-3 py-2 focus:ring-2 focus:ring-blue-500 focus:outline-none">
-                <p class="text-xs text-slate-500 mt-1">Record only. Blank = from time in/out.</p>
+                <p class="text-xs text-slate-500 mt-1">Pay-per-hour override. Blank = time in/out (−1 h lunch over 6 h, max 8 h).</p>
             </div>
         </div>
 

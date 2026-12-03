@@ -24,9 +24,14 @@ PAYROLL_ENTRY_NEW_COLUMNS = {
     'late_deduction': 'FLOAT DEFAULT 0',
     'undertime_hours': 'FLOAT DEFAULT 0',
     'undertime_deduction': 'FLOAT DEFAULT 0',
+    # hybrid model (migrate_payroll_hybrid.py backfills existing rows)
+    'employee_type': "VARCHAR(20) DEFAULT 'full-time'",
+    'pay_model': "VARCHAR(10) DEFAULT 'fixed'",
+    'hours_worked': 'FLOAT DEFAULT 0',
 }
 # From the superseded hourly model (basic_pay -> base_pay, late_undertime -> late/undertime split)
-PAYROLL_ENTRY_STALE_COLUMNS = ('basic_pay', 'hours_worked', 'late_undertime')
+# (hours_worked was dropped once, then re-added for the hybrid model — it is NOT stale)
+PAYROLL_ENTRY_STALE_COLUMNS = ('basic_pay', 'late_undertime')
 
 
 def columns(table):

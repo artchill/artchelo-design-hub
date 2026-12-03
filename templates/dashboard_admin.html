@@ -137,7 +137,7 @@
         {% if payroll_preview.exists %}
             Status: <span class="font-semibold">{{ payroll_preview.run_status.upper() }}</span>
         {% else %}
-            No payroll run yet — showing a live estimate (base pay only: no absences, OT or deductions)
+            No payroll run yet — showing a live estimate of base pay only (full-time: salary ÷ 2; part-time / outsourced: hours worked so far × rate; no absences, OT or deductions)
         {% endif %}
     </p>
 </div>

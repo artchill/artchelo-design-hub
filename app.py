@@ -1769,6 +1769,7 @@ def admin_employee_view(user_id):
                            tenure_text=tenure_label(user.date_hired, today),
                            monthly=monthly, daily_hours=daily_hours, daily_rate=daily_rate,
                            hourly_rate=hourly_rate, semi_monthly=round(monthly / 2, 2),
+                           pay_model=PayrollEntry.pay_model_for(user.employee_type or 'full-time'),
                            attendance_summary=attendance_summary,
                            leave_summary=leave_summary, recent_leaves=recent_leaves,
                            ot_summary=ot_summary, recent_ot=recent_ot,
@@ -2481,7 +2482,8 @@ def _admin_dashboard():
         payroll_preview.update(est_gross=run.total_gross or 0, est_deductions=run.total_deductions or 0,
                                est_net=run.total_net or 0, employee_count=run.employee_count or 0)
     else:
-        base = round(sum((e.monthly_salary or 0) / 2 for e in team), 2)   # base pay only
+        # base pay only: fixed salary / 2, pay-per-hour = hours so far x rate
+        base = round(sum(estimated_base_pay(e, cutoff_start, cutoff_end)[0] for e in team), 2)
         payroll_preview.update(est_gross=base, est_deductions=0, est_net=base, employee_count=len(team))
 
     # --- Chart: people present per weekday this month ---
@@ -2589,7 +2591,7 @@ def _employee_dashboard():
                                 OTRequest.ot_date >= cutoff_start, OTRequest.ot_date <= cutoff_end).scalar())
     rate = me.hourly_rate
     my_ot_pay = round(ot_reg * rate * 1.25 + ot_rest * rate * 1.69, 2)
-    my_base = round((me.monthly_salary or 0) / 2, 2)
+    my_base, my_hourly, my_hours = estimated_base_pay(me, cutoff_start, cutoff_end)
 
     my_recent = []
     for lr in LeaveRequest.query.filter_by(user_id=me.id).order_by(LeaveRequest.created_at.desc()).limit(5):
@@ -2612,6 +2614,7 @@ def _employee_dashboard():
                            my_leave_data=my_leave_data,
                            my_ot_hours=ot_reg + ot_rest, my_ot_pending=float(ot_pending_hours),
                            my_ot_pay=my_ot_pay, my_base=my_base, my_estimate=round(my_base + my_ot_pay, 2),
+                           my_hourly=my_hourly, my_hours=my_hours, my_rate=me.hourly_rate,
                            cutoff_start=cutoff_start, cutoff_end=cutoff_end,
                            my_recent=my_recent[:5])
 
@@ -3206,6 +3209,36 @@ def visible_ot_requests_query():
     return query
 
 
+def hours_in_period(user_id, start, end):
+    """(paid_hours, open_days) from attendance with time-in dated in [start, end].
+
+    Per closed day: Attendance.compute_hours_worked() (Actual Hours override, else time in/out
+    minus 1 h lunch when over 6 h, capped at 8 h — longer days are paid via approved OT).
+    A record with no time-out and no Actual Hours pays 0 and is counted in open_days, so a
+    forgotten time-out isn't silently paid as a full 8 h.
+    """
+    records = Attendance.query.filter(
+        Attendance.user_id == user_id,
+        Attendance.datetime_in >= datetime.combine(start, datetime.min.time()),
+        Attendance.datetime_in < datetime.combine(end + timedelta(days=1), datetime.min.time())).all()
+    hours, open_days = 0.0, 0
+    for a in records:
+        if a.datetime_out is None and a.actual_hours is None:
+            open_days += 1
+        else:
+            hours += a.compute_hours_worked()
+    return round(hours, 2), open_days
+
+
+def estimated_base_pay(user, cutoff_start, cutoff_end):
+    """(base, is_hourly, hours) estimate for a cutoff: fixed salary -> monthly / 2;
+    pay-per-hour -> hours worked so far x hourly rate (same rounding as payroll)."""
+    if PayrollEntry.pay_model_for(user.employee_type or 'full-time') == 'hourly':
+        hours, _ = hours_in_period(user.id, cutoff_start, cutoff_end)
+        return round(hours * user.hourly_rate, 2), True, hours
+    return round((user.monthly_salary or 0) / 2, 2), False, None
+
+
 def approved_ot_hours(user_id, start, end):
     """(regular, rest_day) approved OT hours for a user with ot_date in [start, end]."""
     rows = (db.session.query(OTRequest.ot_type, func.sum(OTRequest.hours_requested))
@@ -3513,7 +3546,10 @@ def payroll_new():
 
         range_start = datetime.combine(cutoff_start, datetime.min.time())
         range_end = datetime.combine(cutoff_end + timedelta(days=1), datetime.min.time())
+        open_days_hourly = 0   # hourly employees' days with no time-out (paid 0 h until fixed)
         for emp in employees:
+            employee_type = emp.employee_type or 'full-time'
+            pay_model = PayrollEntry.pay_model_for(employee_type)
             monthly_salary = emp.monthly_salary or 0  # actual monthly pay
             daily_hours = emp.daily_hours or 8.0
             daily_rate = round(monthly_salary / PAYROLL_WORKDAYS_PER_MONTH, 2) if monthly_salary else 0
@@ -3538,22 +3574,32 @@ def payroll_new():
             absent_days = len(elapsed_weekdays - worked_dates - leave_dates)
             # OT = approved OT requests dated in the cutoff (admin can still override on the row)
             ot_regular, ot_restday = approved_ot_hours(emp.id, cutoff_start, cutoff_end)
+            hours_worked, open_days = hours_in_period(emp.id, cutoff_start, cutoff_end)
+
+            if pay_model == 'hourly':
+                # Pay per hour: base = hours x rate (set by recalculate); no absences, no paid leave
+                open_days_hourly += open_days
+                model_fields = dict(expected_workdays=0, leave_days=0, absent_days=0, base_pay=0)
+            else:
+                model_fields = dict(expected_workdays=expected_workdays, leave_days=len(leave_dates),
+                                    absent_days=absent_days,
+                                    base_pay=round(monthly_salary / salary_divisor, 2) if monthly_salary else 0)
 
             entry = PayrollEntry(
                 payroll_run_id=run.id,
                 user_id=emp.id,
+                employee_type=employee_type,
+                pay_model=pay_model,
                 monthly_salary=monthly_salary,
                 daily_hours=daily_hours,
                 daily_rate=daily_rate,
                 hourly_rate=hourly_rate,
-                expected_workdays=expected_workdays,
                 days_worked=len(worked_dates),
-                leave_days=len(leave_dates),
-                absent_days=absent_days,
-                base_pay=round(monthly_salary / salary_divisor, 2) if monthly_salary else 0,
+                hours_worked=hours_worked,
                 ot_hours_regular=ot_regular,
                 ot_hours_restday=ot_restday,
-                # Late / undertime start at 0 and are entered by the admin
+                **model_fields,
+                # Late / undertime start at 0 and are entered by the admin (fixed-salary only)
             )
             entry.recalculate()
             run.entries.append(entry)
@@ -3564,6 +3610,10 @@ def payroll_new():
 
         flash(f'Payroll generated for {run.employee_count} employees. Base pay and approved OT set; '
               f'review late/absent before finalizing.', 'success')
+        if open_days_hourly:
+            flash(f'{open_days_hourly} attendance day(s) for pay-per-hour employees have no time-out and were '
+                  f'paid 0 hours. Fix them (ticket or Actual Hours), then regenerate or edit Hours on the row.',
+                  'warning')
         pending_ot = (OTRequest.query.join(User, OTRequest.user_id == User.id)
                       .filter(OTRequest.status == 'pending', User.role.in_(['admin', 'employee']),
                               OTRequest.ot_date >= cutoff_start, OTRequest.ot_date <= cutoff_end).count())
@@ -3704,9 +3754,10 @@ def payroll_export_xlsx(run_id):
     ws['A3'] = f'Status: {run.status.upper()}'
 
     columns = [
-        ('Employee', None), ('Monthly Salary', 'monthly_salary'), ('Daily Rate', 'daily_rate'),
-        ('Hourly Rate', 'hourly_rate'),
-        ('Expected Days', 'expected_workdays'), ('Days Worked', 'days_worked'), ('Leave Days', 'leave_days'),
+        ('Employee', None), ('Type', 'employee_type'), ('Pay Model', 'payment_model_label'),
+        ('Monthly Salary', 'monthly_salary'), ('Daily Rate', 'daily_rate'), ('Hourly Rate', 'hourly_rate'),
+        ('Expected Days', 'expected_workdays'), ('Days Worked', 'days_worked'), ('Hours Worked', 'hours_worked'),
+        ('Leave Days', 'leave_days'),
         ('Absent Days', 'absent_days'),
         ('Base Pay', 'base_pay'), ('Absent Deduction', 'absent_deduction'),
         ('Late (min)', 'late_minutes'), ('Late Deduction', 'late_deduction'),
@@ -3733,7 +3784,10 @@ def payroll_export_xlsx(run_id):
     for row, e in enumerate(entries, start=header_row + 1):
         ws.cell(row=row, column=1, value=e.user.full_name)
         for col, (_, attr) in enumerate(columns[1:], 2):
-            c = ws.cell(row=row, column=col, value=getattr(e, attr) or 0)
+            value = getattr(e, attr)
+            if attr == 'employee_type':
+                value = (value or 'full-time').title()
+            c = ws.cell(row=row, column=col, value=value if isinstance(value, str) else (value or 0))
             if attr in money:
                 c.number_format = '#,##0.00'
 

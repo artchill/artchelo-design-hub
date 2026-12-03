@@ -94,8 +94,13 @@
         <div class="bg-white border border-slate-200 rounded-2xl p-5">
             <h2 class="text-lg font-semibold text-slate-800 mb-4"><i class="fa-solid fa-money-check-dollar mr-1 text-slate-400"></i> Compensation</h2>
             <div class="space-y-2 text-sm">
+                {{ row('Pay Model', 'Pay per Hour' if pay_model == 'hourly' else 'Fixed Salary', 'font-semibold') }}
                 {{ row('Monthly Salary', '₱' ~ money.format(monthly), 'font-semibold text-slate-800') }}
+                {% if pay_model == 'hourly' %}
+                {{ row('Semi-Monthly (if full schedule)', '₱' ~ money.format(semi_monthly), 'font-semibold text-blue-700') }}
+                {% else %}
                 {{ row('Semi-Monthly Base', '₱' ~ money.format(semi_monthly), 'font-semibold text-blue-700') }}
+                {% endif %}
                 {{ row('Daily Rate (÷ 22)', '₱' ~ money.format(daily_rate)) }}
                 {{ row('Hourly Rate (÷ ' ~ ('%g'|format(daily_hours)) ~ ' h)', '₱' ~ money.format(hourly_rate)) }}
                 {{ row('Work Hours/Day', ('%g'|format(daily_hours)) ~ ' hrs') }}

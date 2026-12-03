@@ -9,10 +9,13 @@
 
 <div class="bg-amber-50 border border-amber-200 rounded p-3 mb-4 text-sm text-amber-800 max-w-2xl">
     <i class="fa-solid fa-circle-info"></i>
-    <strong>Fixed Salary Model:</strong> Each employee's base pay = monthly salary ÷ 2 (semi-monthly cutoff).
-    Absent days (weekdays with no attendance or approved leave) are auto-deducted at the daily rate (salary ÷ 22).
-    OT is pre-filled from <strong>approved OT requests</strong> dated in the cutoff; late minutes and undertime are entered manually after generation.
-    Super-admins are excluded from payroll.
+    <strong>Hybrid Payment Model:</strong>
+    <ul class="list-disc list-inside mt-1 space-y-1">
+        <li><strong>Full-Time:</strong> fixed salary (monthly ÷ 2 per cutoff), auto-deductions for absent days; late/undertime entered after generation</li>
+        <li><strong>Part-Time / Outsourced:</strong> pay per hour (hours worked × hourly rate), no absent/late deductions</li>
+        <li><strong>OT:</strong> pre-filled from approved OT requests, same rates for all (1.25× regular, 1.69× rest day)</li>
+        <li>Hourly rate = (monthly salary ÷ 22) ÷ hours per day. Super-admins are excluded.</li>
+    </ul>
 </div>
 
 <div class="bg-white rounded-lg shadow p-6 max-w-2xl">
